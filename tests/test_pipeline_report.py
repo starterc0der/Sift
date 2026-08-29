@@ -62,7 +62,9 @@ def test_try_report_answer_matches_place_and_builds_a_table(mock_fetch) -> None:
     )
 
     assert text == ""
-    assert chart is None
+    # A table and a chart are always both built now (see build_report_block) — the
+    # frontend toggles between them instead of the pipeline guessing from wording.
+    assert chart is not None
     assert table["columns"] == ["Sub-place", "Value"]
     assert ["ESR (inlet)", 3.2] in table["rows"]
     assert ["Mahtab_Nagar (outlet)", 2.9] in table["rows"]
@@ -73,7 +75,7 @@ def test_try_report_answer_matches_place_and_builds_a_table(mock_fetch) -> None:
 
 
 @patch("src.pipeline.fetch_report_data")
-def test_try_report_answer_builds_a_chart_when_wants_chart(mock_fetch) -> None:
+def test_try_report_answer_builds_a_chart_alongside_the_table(mock_fetch) -> None:
     window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 6))
     pipeline, _resolver = _pipeline_stub(window)
     mock_fetch.return_value = [
@@ -81,10 +83,12 @@ def test_try_report_answer_builds_a_chart_when_wants_chart(mock_fetch) -> None:
     ]
 
     text, table, chart, _tool_trace = pipeline._try_report_answer(
-        "show me the pressure trend for zone 8", "space1", [_chunk(PLACE_DOC)], wants_chart=True,
+        "show me the pressure trend for zone 8", "space1", [_chunk(PLACE_DOC)],
     )
 
-    assert table is None
+    # Two categories route the table to its multi-column shape — both representations
+    # of the same data are present, no wants_chart guess involved.
+    assert table["columns"] == ["Sub-place", "2026-08-05", "2026-08-06"]
     assert chart["kind"] == "trend"
     assert chart["categories"] == ["2026-08-05", "2026-08-06"]
     assert chart["series"] == [{"name": "ESR (inlet)", "values": [3.1, 3.2]}]
@@ -97,7 +101,7 @@ def test_try_report_answer_uses_bar_kind_when_explicitly_asked(mock_fetch) -> No
     mock_fetch.return_value = [PointReport(point=_ESR_POINT, metric="pressure", values={"2026-08-05": 3.1})]
 
     _text, _table, chart, _tool_trace = pipeline._try_report_answer(
-        "show me the pressure as a bar chart for zone 8", "space1", [_chunk(PLACE_DOC)], wants_chart=True,
+        "show me the pressure as a bar chart for zone 8", "space1", [_chunk(PLACE_DOC)],
     )
 
     assert chart["kind"] == "bar"

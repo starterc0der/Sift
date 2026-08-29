@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useId, useLayoutEffect, useRef, useState } from "react";
 
 // Same {title, categories, series} spec as BarChart (see src/generate/answer.py's
 // ChartParser) but rendered as a gradient area/line — one fill+stroke per series, same
@@ -18,8 +18,16 @@ const COLORS = [
 // data behind hover alone — grow with the category count instead (capped so a short
 // series still renders at a normal, non-stretched size), and let the container scroll
 // horizontally rather than the SVG itself shrinking everything back down.
+//
+// The bubble this renders in shrink-wraps to its content's own width rather than
+// stretching to fill the page (see .rag-bubble--assistant's align-self), so the chart
+// filling its card is really just this constant being wide enough — confirmed live at
+// the old 46px/category, a 12-point single-day report rendered at 552px and left most
+// of a much wider available card empty. 72px/category puts that same report around
+// 860px, comfortably filling a normal card without forcing the bubble unnaturally wide
+// for smaller data.
 const MIN_WIDTH = 480;
-const PX_PER_CATEGORY = 46;
+const PX_PER_CATEGORY = 72;
 const HEIGHT = 190;
 const X0 = 12, X1_PAD = 12, Y_TOP = 14, Y_BOTTOM = 150;
 
@@ -50,7 +58,11 @@ function fmtCategory(cat) {
   return d ? `${d[1]}-${d[2]}` : truncate(s, 8);
 }
 
-export function TrendChart({ chart }) {
+// `embedded`: ChartTableToggle already provides the outer card + title + view-switch
+// buttons when both a table and a chart exist for the same answer — rendering this
+// component's own card/title on top would nest two bordered boxes. Standalone callers
+// (RetrievalView's trace debug view) leave it at the default and get the full card.
+export function TrendChart({ chart, embedded = false }) {
   const { title, categories, series } = chart;
   const gradientBase = useId();
   const [hoverIdx, setHoverIdx] = useState(null);
@@ -112,6 +124,18 @@ export function TrendChart({ chart }) {
   // "show at most 6" cap that left most of a wide, scrollable chart unlabeled.
   const labelEvery = Math.max(1, Math.ceil(n / Math.max(1, Math.floor((X1 - X0) / 55))));
 
+  // The last category's label is always shown (readers expect to see where the chart
+  // ends), alongside the regular every-labelEvery-th grid — but forcing both drew two
+  // overlapping labels when the last regular tick happened to land right next to the
+  // true last one: confirmed live at n=12/labelEvery=2, "08-27 22:00" (a regular tick)
+  // and "08-27 23:00" (the forced last one) sat one 46px step apart while each label
+  // renders far wider than that. Swapping the too-close regular tick out for the true
+  // last index instead of showing both keeps every visible label at least labelEvery
+  // steps from its neighbor.
+  const lastRegularIdx = Math.floor((n - 1) / labelEvery) * labelEvery;
+  const skipLastRegular = lastRegularIdx !== n - 1;
+  const showLabel = (i) => (i === n - 1 ? true : i % labelEvery === 0 && !(skipLastRegular && i === lastRegularIdx));
+
   // Centering the tooltip on the hovered point (translateX(-50%)) pushed half its own
   // width past the container's edge for a point near the start/end of the chart —
   // confirmed live, hovering the first/last few buckets. Clamping keeps it fully inside.
@@ -135,9 +159,10 @@ export function TrendChart({ chart }) {
           Math.max(scrollLeft, scrollLeft + viewportW - tooltipW)
         );
 
+  const Root = embedded ? Fragment : "div";
   return (
-    <div className="rag-chart">
-      {title && <div className="rag-chart__title">{title}</div>}
+    <Root {...(embedded ? {} : { className: "rag-chart" })}>
+      {!embedded && title && <div className="rag-chart__title">{title}</div>}
       <div ref={wrapRef} className={`rag-chart-hover-wrap${WIDTH > MIN_WIDTH ? " rag-chart__hscroll" : ""}`}>
         <svg
           ref={svgRef}
@@ -165,7 +190,7 @@ export function TrendChart({ chart }) {
             </g>
           ))}
           {categories.map((cat, i) =>
-            i % labelEvery === 0 || i === n - 1 ? (
+            showLabel(i) ? (
               <text key={`${cat}-${i}`} x={xAt(i)} y={HEIGHT - 4} textAnchor="middle" className="rag-chart__cat">
                 {fmtCategory(cat)}
               </text>
@@ -221,6 +246,6 @@ export function TrendChart({ chart }) {
           ))}
         </div>
       )}
-    </div>
+    </Root>
   );
 }

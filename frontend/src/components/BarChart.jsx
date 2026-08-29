@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+
 // Hand-rolled bar SVG — same "no charting library" approach as RagVectorSpace. Renders a
 // {title, categories, series: [{name, values}]} spec from the answer model's ```chart
 // block (see src/generate/answer.py's ChartParser).
@@ -129,7 +131,11 @@ function HorizontalBars({ categories, series, maxValue }) {
   );
 }
 
-export function BarChart({ chart }) {
+// `embedded`: ChartTableToggle already provides the outer card + title + view-switch
+// buttons when both a table and a chart exist for the same answer — rendering this
+// component's own card/title on top would nest two bordered boxes. Standalone callers
+// (RetrievalView's trace debug view) leave it at the default and get the full card.
+export function BarChart({ chart, embedded = false }) {
   const { title, categories, series } = chart;
   const maxValue = Math.max(1, ...series.flatMap((s) => s.values));
   // Many categories never fit a fixed-width x-axis; many series per group never fit a
@@ -137,10 +143,11 @@ export function BarChart({ chart }) {
   // both cases route to the same horizontal layout, where each bar's label sits
   // outside it instead of squeezed on top.
   const horizontal = categories.length > MANY_THRESHOLD || series.length > 2;
+  const Root = embedded ? Fragment : "div";
 
   return (
-    <div className="rag-chart">
-      {title && <div className="rag-chart__title">{title}</div>}
+    <Root {...(embedded ? {} : { className: "rag-chart" })}>
+      {!embedded && title && <div className="rag-chart__title">{title}</div>}
       {horizontal ? (
         <div className="rag-chart__scroll">
           <HorizontalBars categories={categories} series={series} maxValue={maxValue} />
@@ -159,6 +166,6 @@ export function BarChart({ chart }) {
           ))}
         </div>
       )}
-    </div>
+    </Root>
   );
 }

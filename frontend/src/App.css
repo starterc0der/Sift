@@ -726,6 +726,20 @@
 .rag-chart { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px 10px; margin-top: 8px; }
 .rag-bubble--user .rag-chart { background: oklch(100% 0 0 / 0.12); border-color: oklch(100% 0 0 / 0.25); }
 .rag-chart__title { font-size: 12.5px; font-weight: 700; margin-bottom: 4px; }
+/* ChartTableToggle's header row — title plus the graph/table view-switch buttons, both
+   present whenever a report answer has both (see build_report_block). */
+.rag-chart__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.rag-chart__head .rag-chart__title { margin-bottom: 0; }
+.rag-chart-toggle { display: flex; gap: 2px; background: var(--panel-2); padding: 3px; border-radius: 8px; flex-shrink: 0; }
+.rag-bubble--user .rag-chart-toggle { background: oklch(100% 0 0 / 0.14); }
+.rag-chart-toggle__btn {
+  width: 24px; height: 22px; display: flex; align-items: center; justify-content: center;
+  border: none; border-radius: 6px; background: none; color: var(--ink-faint); cursor: pointer;
+}
+.rag-chart-toggle__btn:hover { color: var(--ink-dim); }
+.rag-chart-toggle__btn--active { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px oklch(0% 0 0 / 0.08); }
+.rag-bubble--user .rag-chart-toggle__btn { color: white; opacity: 0.75; }
+.rag-bubble--user .rag-chart-toggle__btn--active { background: oklch(100% 0 0 / 0.22); color: white; opacity: 1; }
 .rag-chart__svg { width: 100%; display: block; }
 /* Many-category horizontal charts grow taller than they should sit inline — cap the
    height and let the chart scroll internally instead of ballooning the message bubble. */

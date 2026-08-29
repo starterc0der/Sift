@@ -720,7 +720,7 @@ class Pipeline:
         return text, table, tool_trace, citations
 
     def _try_report_answer(
-        self, question: str, space_id: str, chunks: list[CodeChunk], wants_chart: bool = False,
+        self, question: str, space_id: str, chunks: list[CodeChunk],
     ) -> tuple[str, dict | None, dict | None, ReportToolTrace] | None:
         """Answers a historical-report question (see DecomposeResult.wants_report) from
         the watco_stream_db aggregate tables instead of the normal chunk-grounded
@@ -732,6 +732,9 @@ class Pipeline:
         retry, still unreliably dropped the required block or emitted malformed JSON
         on a long multi-series chart — confirmed live, repeatedly. Building it in code
         makes both failure modes structurally impossible instead of merely less likely.
+        Unlike the general chunk-grounded path, this never needs a wants_chart guess —
+        build_report_block always returns both table and chart when there's a shared
+        axis to plot, and the frontend toggles between them (ChartTableToggle).
 
         Returns None for anything that means "can't even attempt a report here" — no
         place-doc chunk among what was retrieved, no place name match, the time
@@ -759,7 +762,7 @@ class Pipeline:
 
         context = build_report_context(matches, window, reports)
         chart_kind = infer_chart_kind(question)
-        text, table, chart = build_report_block(matches, reports, window, wants_chart, chart_kind)
+        text, table, chart = build_report_block(matches, reports, window, chart_kind)
         tool_trace = ReportToolTrace(
             matched_places=[p.place_name for p in matches],
             metric=window.metric, granularity=window.granularity,
@@ -1439,7 +1442,7 @@ class Pipeline:
             if state.wants_live_data else None
         )
         report_result = (
-            self._try_report_answer(question, space_id, self._live_data_candidate_chunks(state), wants_chart=state.wants_chart)
+            self._try_report_answer(question, space_id, self._live_data_candidate_chunks(state))
             if state.wants_report and live_result is None else None
         )
         live_tool_trace = None
@@ -1512,7 +1515,7 @@ class Pipeline:
             if state.wants_live_data else None
         )
         report_result = (
-            self._try_report_answer(question, space_id, self._live_data_candidate_chunks(state), wants_chart=state.wants_chart)
+            self._try_report_answer(question, space_id, self._live_data_candidate_chunks(state))
             if state.wants_report and live_result is None else None
         )
         live_tool_trace = None

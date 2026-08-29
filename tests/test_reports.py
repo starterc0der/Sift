@@ -120,15 +120,56 @@ _PT_A = DevicePoint("inlet", "AA-BB", "1", "ESR")
 _PT_B = DevicePoint("outlet", "AA-BB", "2", "Deer_Park")
 
 
+def test_build_report_block_ignores_a_point_that_logged_the_day_with_zero_readings() -> None:
+    # Regression, confirmed live: a real inlet's report.values came back as
+    # {"2026-08-27": {}} — the day was logged but had zero actual hourly readings. That
+    # outer dict is non-empty, so a plain truthiness check on report.values treated it as
+    # "has data"; it then joined the shared-category intersection with an empty key set
+    # and zeroed out the chart for every OTHER (real) point too, dropping the chart
+    # entirely even though Deer_Park's data was fine.
+    place = PlaceDevices("Zone_08", "cuttack", [_PT_A, _PT_B])
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 27), date(2026, 8, 27))
+    reports = [
+        PointReport(point=_PT_A, metric="pressure", values={"2026-08-27": {}}),
+        PointReport(
+            point=_PT_B, metric="pressure",
+            values={"2026-08-27": {"12:00": 2.9, "13:00": 3.0}},
+        ),
+    ]
+
+    text, table, chart = build_report_block([place], reports, window, chart_kind="trend")
+
+    assert "ESR (inlet)" in text and "no report data" in text.lower()
+    assert chart is not None
+    assert chart["categories"] == ["2026-08-27 12:00", "2026-08-27 13:00"]
+    assert chart["series"] == [{"name": "Deer_Park (outlet)", "values": [2.9, 3.0]}]
+
+
+def test_build_report_context_treats_a_day_with_zero_readings_as_no_data() -> None:
+    place = PlaceDevices("Zone_08", "cuttack", [_PT_A])
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 27), date(2026, 8, 27))
+    report = PointReport(point=_PT_A, metric="pressure", values={"2026-08-27": {}})
+
+    context = build_report_context([place], window, reports=[report])
+
+    assert "ESR (inlet) pressure: no report data available" in context
+
+
 def test_build_report_block_single_place_table_has_no_place_prefix() -> None:
     place = PlaceDevices("Zone_08", "cuttack", [_PT_A])
     window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
     reports = [PointReport(point=_PT_A, metric="pressure", values={"2026-08-05": {"00:00": 3.2}})]
 
-    text, table, chart = build_report_block([place], reports, window, wants_chart=False, chart_kind="trend")
+    text, table, chart = build_report_block([place], reports, window, chart_kind="trend")
 
-    assert chart is None
+    # A table AND a chart are always both built (when there's a shared axis to plot) —
+    # the frontend toggles between them instead of the pipeline guessing which one a
+    # question wanted. See ChartTableToggle.
     assert table == {"columns": ["Sub-place", "Value"], "rows": [["ESR (inlet)", 3.2]]}
+    assert chart == {
+        "title": "Pressure — Zone_08", "kind": "trend",
+        "categories": ["2026-08-05 00:00"], "series": [{"name": "ESR (inlet)", "values": [3.2]}],
+    }
     assert text == ""
 
 
@@ -141,14 +182,13 @@ def test_build_report_block_multi_place_table_prefixes_place_name() -> None:
         PointReport(point=_PT_B, metric="pressure", values={"2026-08-05": {"00:00": 2.9}}),
     ]
 
-    text, table, chart = build_report_block(
-        [place_a, place_b], reports, window, wants_chart=False, chart_kind="trend"
-    )
+    text, table, chart = build_report_block([place_a, place_b], reports, window, chart_kind="trend")
 
-    assert chart is None
     assert table["columns"] == ["Place", "Sub-place", "Value"]
     assert ["Zone_08", "ESR (inlet)", 3.2] in table["rows"]
     assert ["Zone_11", "Deer_Park (outlet)", 2.9] in table["rows"]
+    names = {s["name"] for s in chart["series"]}
+    assert names == {"Zone_08 — ESR (inlet)", "Zone_11 — Deer_Park (outlet)"}
 
 
 def test_build_report_block_multi_place_chart_prefixes_series_names() -> None:
@@ -166,11 +206,11 @@ def test_build_report_block_multi_place_chart_prefixes_series_names() -> None:
         ),
     ]
 
-    text, table, chart = build_report_block(
-        [place_a, place_b], reports, window, wants_chart=True, chart_kind="bar"
-    )
+    text, table, chart = build_report_block([place_a, place_b], reports, window, chart_kind="bar")
 
-    assert table is None
+    # Two categories route the table to its multi-column shape (see all_keys>1 branch)
+    # instead of the single-value one — both representations of the same data.
+    assert table["columns"] == ["Sub-place", "2026-08-05 00:00", "2026-08-06 00:00"]
     assert chart["kind"] == "bar"
     assert chart["categories"] == ["2026-08-05 00:00", "2026-08-06 00:00"]
     names = {s["name"] for s in chart["series"]}
@@ -190,9 +230,10 @@ def test_build_report_block_includes_available_data_despite_partial_missing() ->
         PointReport(point=_PT_B, metric="pressure", values={"2026-08-05": {"00:00": 2.9}}),
     ]
 
-    text, table, chart = build_report_block([place], reports, window, wants_chart=False, chart_kind="trend")
+    text, table, chart = build_report_block([place], reports, window, chart_kind="trend")
 
     assert table == {"columns": ["Sub-place", "Value"], "rows": [["Deer_Park (outlet)", 2.9]]}
+    assert chart["series"] == [{"name": "Deer_Park (outlet)", "values": [2.9]}]
     assert "ESR (inlet)" in text
     assert "no report data" in text.lower() or "no report data available" in text.lower()
 
@@ -202,7 +243,7 @@ def test_build_report_block_returns_no_block_when_nothing_has_data() -> None:
     window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
     reports = [PointReport(point=_PT_A, metric="pressure", values={})]
 
-    text, table, chart = build_report_block([place], reports, window, wants_chart=True, chart_kind="trend")
+    text, table, chart = build_report_block([place], reports, window, chart_kind="trend")
 
     assert table is None and chart is None
     assert "no report data is available for any" in text.lower()

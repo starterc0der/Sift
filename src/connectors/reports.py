@@ -206,7 +206,12 @@ def build_report_context(
 ) -> str:
     """The already-fetched, human-readable context handed to the generation LLM —
     mirrors live_data.build_live_data_context's shape/purpose exactly. `reports` is
-    matched back to each place's points by (device_id, pid, device_type, metric)."""
+    matched back to each place's points by (device_id, pid, device_type, metric).
+
+    "No data" is decided from the FLATTENED values, not the raw `report.values` dict —
+    a sensor that logged a day but zero actual readings for it comes back as
+    {"2026-08-27": {}}, a non-empty outer dict wrapping an empty inner one, which reads
+    as truthy even though there's nothing to show (confirmed live)."""
     by_point: dict[tuple[str, str, str, str], PointReport] = {
         (r.point.device_id, r.point.pid, r.point.device_type, r.metric): r for r in reports
     }
@@ -223,7 +228,8 @@ def build_report_context(
             metrics = _metrics_for(p.device_type) if window.metric == "all" else (window.metric,)
             for metric in metrics:
                 report = by_point.get((p.device_id, p.pid, p.device_type, metric))
-                if report is None or not report.values:
+                flat = _point_values_flat(report) if report is not None else {}
+                if not flat:
                     lines.append(f"- {label} {metric}: no report data available")
                     continue
                 lines.append(f"- {label} {metric}: {json.dumps(report.values)}")
@@ -258,7 +264,15 @@ def _report_entries(
     the labels of every matched point/metric that doesn't — label is prefixed with the
     place name whenever more than one place is matched, since two different places
     routinely share a sub-place name (both commonly have one called "ESR"), and without
-    the prefix there'd be no way to tell which place a given row/series belongs to."""
+    the prefix there'd be no way to tell which place a given row/series belongs to.
+
+    "Has real data" is decided from the FLATTENED values, not `report.values` itself —
+    see build_report_context's docstring for why a sensor with zero actual readings for
+    a logged day isn't caught by a plain truthiness check on the raw dict. Confirmed
+    live: an entry like that isn't just wrong on its own row — build_report_block
+    intersects every entry's keys to find the chart's shared category axis, so one
+    all-empty entry silently zeroed out the categories for every OTHER entry too,
+    dropping the chart entirely even though the rest of the data was fine."""
     multi_place = len(matches) > 1
     by_point = {(r.point.device_id, r.point.pid, r.point.device_type, r.metric): r for r in reports}
     entries: list[tuple[str, dict[str, float]]] = []
@@ -271,52 +285,58 @@ def _report_entries(
                 if len(metrics) > 1:
                     label = f"{label} [{metric}]"
                 report = by_point.get((p.device_id, p.pid, p.device_type, metric))
-                if report is None or not report.values:
+                flat = _point_values_flat(report) if report is not None else {}
+                if not flat:
                     missing.append(label)
                     continue
-                entries.append((label, _point_values_flat(report)))
+                entries.append((label, flat))
     return entries, missing
 
 
 def build_report_block(
-    matches: list[PlaceDevices], reports: list[PointReport], window: ReportWindow,
-    wants_chart: bool, chart_kind: str,
+    matches: list[PlaceDevices], reports: list[PointReport], window: ReportWindow, chart_kind: str,
 ) -> tuple[str, dict | None, dict | None]:
-    """Builds the answer text and ```table/```chart JSON directly from the already-
-    fetched data instead of asking an LLM to format it — removes the two failure modes
-    observed doing that: malformed JSON on a long multi-series array, and the model
-    sometimes omitting the block entirely despite real data existing even after a
-    retry (confirmed live, repeatedly — not a one-off). Returns (text, table, chart) —
-    at most one of table/chart is set; text is a deterministic note about any matched
-    point/metric with no data, or the sole answer when nothing at all has data."""
+    """Builds the answer text and ```table``` JSON directly from the already-fetched
+    data instead of asking an LLM to format it — removes the two failure modes observed
+    doing that: malformed JSON on a long multi-series array, and the model sometimes
+    omitting the block entirely despite real data existing even after a retry (confirmed
+    live, repeatedly — not a one-off).
+
+    Also builds a ```chart``` alongside the table whenever the entries share an x-axis
+    point to plot, instead of only one or the other depending on a guessed wants_chart —
+    the frontend renders both together with a table/graph toggle (ChartTableToggle),
+    so there's no question phrasing this needs to get right anymore. Returns (text,
+    table, chart) — chart is None only when there's no shared axis to plot at all (e.g.
+    reports for different points that share no common bucket) or when nothing has data,
+    in which case text is the sole answer and table is also None."""
     multi_place = len(matches) > 1
     entries, missing = _report_entries(matches, reports, window)
     if not entries:
         return "No report data is available for any of the requested places and sub-places for this window.", None, None
     text = f"No report data available for: {', '.join(missing)}." if missing else ""
 
-    if not wants_chart:
-        all_keys = sorted({k for _label, values in entries for k in values})
-        if len(all_keys) <= 1:
-            key = all_keys[0] if all_keys else None
-            columns = ["Place", "Sub-place", "Value"] if multi_place else ["Sub-place", "Value"]
-            rows = []
-            for label, values in entries:
-                value = values.get(key) if key else None
-                if value is None:
-                    continue
-                if multi_place:
-                    place_part, sub_part = label.split(" — ", 1)
-                    rows.append([place_part, sub_part, round(value, 4)])
-                else:
-                    rows.append([label, round(value, 4)])
-            return text, {"columns": columns, "rows": rows}, None
+    all_keys = sorted({k for _label, values in entries for k in values})
+    if len(all_keys) <= 1:
+        key = all_keys[0] if all_keys else None
+        columns = ["Place", "Sub-place", "Value"] if multi_place else ["Sub-place", "Value"]
+        rows = []
+        for label, values in entries:
+            value = values.get(key) if key else None
+            if value is None:
+                continue
+            if multi_place:
+                place_part, sub_part = label.split(" — ", 1)
+                rows.append([place_part, sub_part, round(value, 4)])
+            else:
+                rows.append([label, round(value, 4)])
+        table = {"columns": columns, "rows": rows}
+    else:
         columns = ["Sub-place", *all_keys]
         rows = [
             [label, *[round(values[k], 4) if k in values else "" for k in all_keys]]
             for label, values in entries
         ]
-        return text, {"columns": columns, "rows": rows}, None
+        table = {"columns": columns, "rows": rows}
 
     # Chart series must be equal-length and all-numeric (see ChartParser._validate) —
     # restrict categories to ones every included series actually has a value for, so
@@ -325,9 +345,11 @@ def build_report_block(
     for _label, values in entries:
         shared_keys = set(values) if shared_keys is None else shared_keys & set(values)
     categories = sorted(shared_keys or set())
-    if not categories:
-        return "No report data is available for any of the requested places and sub-places for this window.", None, None
-    series = [{"name": label, "values": [round(values[k], 4) for k in categories]} for label, values in entries]
-    title_metric = window.metric if window.metric != "all" else "Report"
-    title = f"{title_metric.capitalize()} — {', '.join(p.place_name for p in matches)}"
-    return text, None, {"title": title, "kind": chart_kind, "categories": categories, "series": series}
+    chart = None
+    if categories:
+        series = [{"name": label, "values": [round(values[k], 4) for k in categories]} for label, values in entries]
+        title_metric = window.metric if window.metric != "all" else "Report"
+        title = f"{title_metric.capitalize()} — {', '.join(p.place_name for p in matches)}"
+        chart = {"title": title, "kind": chart_kind, "categories": categories, "series": series}
+
+    return text, table, chart
