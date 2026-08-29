@@ -73,7 +73,7 @@ def test_build_report_context_reports_missing_data_honestly() -> None:
         "Zone_08_Krushak_Bazar", "cuttack",
         [DevicePoint("inlet", "AA-BB", "FC1", "ESR")],
     )
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
 
     context = build_report_context([place], window, reports=[])
 
@@ -83,13 +83,30 @@ def test_build_report_context_reports_missing_data_honestly() -> None:
 def test_build_report_context_includes_fetched_values() -> None:
     point = DevicePoint("inlet", "AA-BB", "FC1", "ESR")
     place = PlaceDevices("Zone_08_Krushak_Bazar", "cuttack", [point])
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
-    report = PointReport(point=point, metric="pressure", values={"2026-08-05": 3.2})
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
+    report = PointReport(point=point, metric="pressure", values={"2026-08-05": {"00:00": 3.2}})
 
     context = build_report_context([place], window, reports=[report])
 
-    assert '"2026-08-05": 3.2' in context
+    assert '"00:00": 3.2' in context
     assert "no report data available" not in context
+
+
+def test_build_report_context_all_metric_fans_out_by_device_type() -> None:
+    # "all" on an inlet includes level; on an outlet it includes chlorine/m_flow/
+    # m_totalizer instead — never both, since a table only has the columns for its own
+    # device type.
+    inlet = DevicePoint("inlet", "AA-BB", "1", "ESR")
+    outlet = DevicePoint("outlet", "AA-BB", "2", "Deer_Park")
+    place = PlaceDevices("Zone_08", "cuttack", [inlet, outlet])
+    window = ReportWindow("all", "hourly", date(2026, 8, 5), date(2026, 8, 5))
+
+    context = build_report_context([place], window, reports=[])
+
+    assert "ESR (inlet) level:" in context
+    assert "ESR (inlet) chlorine:" not in context
+    assert "Deer_Park (outlet) chlorine:" in context
+    assert "Deer_Park (outlet) level:" not in context
 
 
 def test_infer_chart_kind_bar_only_when_explicitly_named() -> None:
@@ -105,8 +122,8 @@ _PT_B = DevicePoint("outlet", "AA-BB", "2", "Deer_Park")
 
 def test_build_report_block_single_place_table_has_no_place_prefix() -> None:
     place = PlaceDevices("Zone_08", "cuttack", [_PT_A])
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
-    reports = [PointReport(point=_PT_A, metric="pressure", values={"2026-08-05": 3.2})]
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
+    reports = [PointReport(point=_PT_A, metric="pressure", values={"2026-08-05": {"00:00": 3.2}})]
 
     text, table, chart = build_report_block([place], reports, window, wants_chart=False, chart_kind="trend")
 
@@ -118,10 +135,10 @@ def test_build_report_block_single_place_table_has_no_place_prefix() -> None:
 def test_build_report_block_multi_place_table_prefixes_place_name() -> None:
     place_a = PlaceDevices("Zone_08", "cuttack", [_PT_A])
     place_b = PlaceDevices("Zone_11", "cuttack", [_PT_B])
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
     reports = [
-        PointReport(point=_PT_A, metric="pressure", values={"2026-08-05": 3.2}),
-        PointReport(point=_PT_B, metric="pressure", values={"2026-08-05": 2.9}),
+        PointReport(point=_PT_A, metric="pressure", values={"2026-08-05": {"00:00": 3.2}}),
+        PointReport(point=_PT_B, metric="pressure", values={"2026-08-05": {"00:00": 2.9}}),
     ]
 
     text, table, chart = build_report_block(
@@ -137,10 +154,16 @@ def test_build_report_block_multi_place_table_prefixes_place_name() -> None:
 def test_build_report_block_multi_place_chart_prefixes_series_names() -> None:
     place_a = PlaceDevices("Zone_08", "cuttack", [_PT_A])
     place_b = PlaceDevices("Zone_11", "cuttack", [_PT_B])
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 6))
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 6))
     reports = [
-        PointReport(point=_PT_A, metric="pressure", values={"2026-08-05": 3.1, "2026-08-06": 3.2}),
-        PointReport(point=_PT_B, metric="pressure", values={"2026-08-05": 2.8, "2026-08-06": 2.9}),
+        PointReport(
+            point=_PT_A, metric="pressure",
+            values={"2026-08-05": {"00:00": 3.1}, "2026-08-06": {"00:00": 3.2}},
+        ),
+        PointReport(
+            point=_PT_B, metric="pressure",
+            values={"2026-08-05": {"00:00": 2.8}, "2026-08-06": {"00:00": 2.9}},
+        ),
     ]
 
     text, table, chart = build_report_block(
@@ -149,7 +172,7 @@ def test_build_report_block_multi_place_chart_prefixes_series_names() -> None:
 
     assert table is None
     assert chart["kind"] == "bar"
-    assert chart["categories"] == ["2026-08-05", "2026-08-06"]
+    assert chart["categories"] == ["2026-08-05 00:00", "2026-08-06 00:00"]
     names = {s["name"] for s in chart["series"]}
     assert names == {"Zone_08 — ESR (inlet)", "Zone_11 — Deer_Park (outlet)"}
 
@@ -161,10 +184,10 @@ def test_build_report_block_includes_available_data_despite_partial_missing() ->
     # that failure mode structurally impossible — there's no "should I include this"
     # judgment call left to get wrong.
     place = PlaceDevices("Zone_08", "cuttack", [_PT_A, _PT_B])
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
     reports = [
         PointReport(point=_PT_A, metric="pressure", values={}),
-        PointReport(point=_PT_B, metric="pressure", values={"2026-08-05": 2.9}),
+        PointReport(point=_PT_B, metric="pressure", values={"2026-08-05": {"00:00": 2.9}}),
     ]
 
     text, table, chart = build_report_block([place], reports, window, wants_chart=False, chart_kind="trend")
@@ -176,7 +199,7 @@ def test_build_report_block_includes_available_data_despite_partial_missing() ->
 
 def test_build_report_block_returns_no_block_when_nothing_has_data() -> None:
     place = PlaceDevices("Zone_08", "cuttack", [_PT_A])
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
     reports = [PointReport(point=_PT_A, metric="pressure", values={})]
 
     text, table, chart = build_report_block([place], reports, window, wants_chart=True, chart_kind="trend")
@@ -192,105 +215,66 @@ def test_fetch_report_data_returns_none_without_a_configured_connector() -> None
             "INSERT INTO spaces (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
             (space_id, "Demo", now(), now()),
         )
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
 
     assert fetch_report_data(space_id, [DevicePoint("inlet", "AA-BB", "FC1", "ESR")], window) is None
 
 
 @patch("src.connectors.reports.psycopg2.connect")
-def test_fetch_report_data_daily(mock_connect: MagicMock) -> None:
+def test_fetch_report_data_hourly(mock_connect: MagicMock) -> None:
     space_id = _make_space_with_postgres_connector()
     mock_conn = MagicMock()
-    mock_conn.cursor.return_value = _cursor_returning([(date(2026, 8, 5), 3.2)])
+    mock_cursor = _cursor_returning([(date(2026, 8, 5), {"00:00": 3.2})])
+    mock_conn.cursor.return_value = mock_cursor
     mock_connect.return_value = mock_conn
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
 
     reports = fetch_report_data(space_id, [DevicePoint("inlet", "AA-BB", "FC1", "ESR")], window)
 
-    assert reports[0].values == {"2026-08-05": 3.2}
+    assert reports[0].values == {"2026-08-05": {"00:00": 3.2}}
     # connects to the fixed report DB, not the connector's own stored `database`
     assert mock_connect.call_args.kwargs["dbname"] == "watco_stream_db"
     assert mock_connect.call_args.kwargs["password"] == "testpass123"
-
-
-@patch("src.connectors.reports.psycopg2.connect")
-def test_fetch_report_data_redirects_totalizer_monthly_to_summed_daily(mock_connect: MagicMock) -> None:
-    # No totalizer_monthly table exists at all — a monthly totalizer request must sum
-    # the daily rows instead of querying a table that doesn't exist.
-    space_id = _make_space_with_postgres_connector()
-    mock_conn = MagicMock()
-    mock_cursor = _cursor_returning([(4.6801,), (8.116,)])
-    mock_conn.cursor.return_value = mock_cursor
-    mock_connect.return_value = mock_conn
-    window = ReportWindow("totalizer", "monthly", date(2026, 7, 1), date(2026, 7, 31))
-
-    reports = fetch_report_data(space_id, [DevicePoint("inlet", "AA-BB", "FC1", "ESR")], window)
-
-    assert reports[0].values == {"2026-07-01": pytest.approx(12.7961)}
+    # reads from the device-type table (inlet_hourly), not a per-metric table, and no
+    # longer filters on a `type` column — device type IS the table now
     executed_sql = mock_cursor.execute.call_args.args[0]
-    assert "totalizer_daily" in executed_sql
-    assert "totalizer_monthly" not in executed_sql
+    assert "inlet_hourly" in executed_sql
+    assert "type=" not in executed_sql
 
 
 @patch("src.connectors.reports.psycopg2.connect")
-def test_fetch_report_data_daily_backfills_todays_missing_rollup_from_hourly(
-    mock_connect: MagicMock, monkeypatch
-) -> None:
-    # Today's daily rollup is only written once the day completes — a window that
-    # includes today would otherwise silently have no row for it (and get dropped from
-    # a chart's category intersection downstream). Backfilled as the average of
-    # whatever hours have landed so far.
+def test_fetch_report_data_all_metric_skips_columns_the_device_type_lacks(mock_connect: MagicMock) -> None:
+    # "level" only exists on inlet_hourly/inlet_5min — an outlet point must not even
+    # attempt that column, let alone crash on it.
     space_id = _make_space_with_postgres_connector()
-
-    class _FixedDate(date):
-        @classmethod
-        def today(cls):
-            return date(2026, 8, 21)
-
-    monkeypatch.setattr("src.connectors.reports.date", _FixedDate)
     mock_conn = MagicMock()
-    mock_cursor = MagicMock()
-    mock_cursor.fetchall.return_value = [(date(2026, 8, 20), 2.63)]  # yesterday's real rollup
-    mock_cursor.fetchone.return_value = ({"00:00": 2.0, "01:00": 4.0},)  # today's partial hourly
-    mock_conn.cursor.return_value = mock_cursor
+    mock_conn.cursor.return_value = _cursor_returning([])
     mock_connect.return_value = mock_conn
-    window = ReportWindow("pressure", "daily", date(2026, 8, 20), date(2026, 8, 21))
+    window = ReportWindow("all", "hourly", date(2026, 8, 5), date(2026, 8, 5))
 
-    reports = fetch_report_data(space_id, [DevicePoint("inlet", "AA-BB", "FC1", "ESR")], window)
+    reports = fetch_report_data(space_id, [DevicePoint("outlet", "AA-BB", "2", "Deer_Park")], window)
 
-    assert reports[0].values == {"2026-08-20": 2.63, "2026-08-21": 3.0}
+    metrics_fetched = {r.metric for r in reports}
+    assert metrics_fetched == {"pressure", "flow", "totalizer", "chlorine", "m_flow", "m_totalizer"}
+    assert "level" not in metrics_fetched
 
 
-@patch("src.connectors.reports.psycopg2.connect")
-def test_fetch_report_data_daily_skips_totalizer_backfill(mock_connect: MagicMock, monkeypatch) -> None:
-    # A totalizer's daily value isn't an average of its hourly readings (confirmed
-    # against real data — it's off by roughly 2x), so there's no safe way to
-    # approximate it before the real rollup lands.
-    space_id = _make_space_with_postgres_connector()
+def test_fetch_report_data_metric_not_applicable_to_device_type_returns_empty_without_querying() -> None:
+    cur = MagicMock()
 
-    class _FixedDate(date):
-        @classmethod
-        def today(cls):
-            return date(2026, 8, 21)
+    from src.connectors.reports import ReportWindow, _fetch_one
 
-    monkeypatch.setattr("src.connectors.reports.date", _FixedDate)
-    mock_conn = MagicMock()
-    mock_cursor = MagicMock()
-    mock_cursor.fetchall.return_value = [(date(2026, 8, 20), 1.43)]
-    mock_conn.cursor.return_value = mock_cursor
-    mock_connect.return_value = mock_conn
-    window = ReportWindow("totalizer", "daily", date(2026, 8, 20), date(2026, 8, 21))
+    window = ReportWindow("level", "hourly", date(2026, 8, 5), date(2026, 8, 5))
+    report = _fetch_one(cur, DevicePoint("outlet", "AA-BB", "2", "Deer_Park"), "level", window)
 
-    reports = fetch_report_data(space_id, [DevicePoint("inlet", "AA-BB", "FC1", "ESR")], window)
-
-    assert reports[0].values == {"2026-08-20": 1.43}
-    assert mock_cursor.execute.call_count == 1  # no hourly backfill query attempted
+    assert report.values == {}
+    cur.execute.assert_not_called()
 
 
 @patch("src.connectors.reports.psycopg2.connect")
 def test_fetch_report_data_returns_none_on_connection_failure(mock_connect: MagicMock) -> None:
     space_id = _make_space_with_postgres_connector()
     mock_connect.side_effect = ConnectionError("boom")
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
+    window = ReportWindow("pressure", "hourly", date(2026, 8, 5), date(2026, 8, 5))
 
     assert fetch_report_data(space_id, [DevicePoint("inlet", "AA-BB", "FC1", "ESR")], window) is None

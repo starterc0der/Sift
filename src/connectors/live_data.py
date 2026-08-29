@@ -175,11 +175,18 @@ _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 # question mentioning "sub-places" plus any coincidental digit elsewhere in the question
 # (e.g. "UGR-1") crossed the match threshold against every OTHER zone's sub-places too —
 # confirmed live: "...its UGR-1 inlet and all sub-places (...)" matched four unrelated
-# zones purely via their "SUB_DMA_1_..." outlets.
+# zones purely via their "SUB_DMA_1_..." outlets. Same failure, confirmed live again: an
+# hourly report question naming one specific "Zone_41_..._Near_Staff_Qtr" matched a dozen
+# unrelated zones, because nearly every CTC place is named "Zone_NN_..._Near_<landmark>"
+# and "zone"+"near" alone crossed the score>=2 threshold against almost any other place.
+# "near" carries no identifying signal on its own (unlike "zone", which combines with a
+# place's own zone digit to legitimately identify it, e.g. "zone 8" — see
+# test_find_matching_places_ignores_stopwords_in_overlap_scoring), so only "near" is
+# stopworded, not "zone".
 _STOPWORDS = frozenset({
     "a", "an", "the", "of", "for", "in", "and", "or", "to", "at", "is", "on", "with",
     "from", "by", "this", "that", "it", "as", "be", "are", "was", "were",
-    "sub", "dma",
+    "sub", "dma", "near",
 })
 
 

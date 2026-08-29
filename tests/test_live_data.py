@@ -146,6 +146,26 @@ def test_find_matching_places_ignores_enumeration_digits_in_sub_place_names() ->
     assert [p.place_name for p in matches] == ["Malisahi"]
 
 
+def test_find_matching_places_does_not_match_on_zone_and_near_alone() -> None:
+    # Regression, confirmed live: an hourly report question naming one specific
+    # "Zone_41_Khapuria_Near_Staff_Qtr" matched a dozen unrelated zones, because nearly
+    # every CTC place is named "Zone_NN_..._Near_<landmark>" — "zone" and "near" alone
+    # crossed the score>=2 threshold against every other such place.
+    text = (
+        "## Zone_41_Khapuria_Near_Staff_Qtr\nULB: cuttack\n"
+        "Inlet: device_id=00-00-54-5E-E7-5A, pid=5A1, location=ESR\n"
+        "## Zone_29_Khan_Nagar_Near_New_Bus_Terminal\nULB: cuttack\n"
+        "Inlet: device_id=00-80-F4-2A-D4-EE, pid=EE1, location=ESR\n"
+    )
+    places = parse_place_blocks(text)
+
+    matches = find_matching_places(
+        "give me an hourly pressure report for Zone_41_Khapuria_Near_Staff_Qtr", places
+    )
+
+    assert [p.place_name for p in matches] == ["Zone_41_Khapuria_Near_Staff_Qtr"]
+
+
 def test_find_matching_places_matches_on_sub_place_name() -> None:
     places = parse_place_blocks(SAMPLE_TEXT)
 

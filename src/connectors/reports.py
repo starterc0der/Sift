@@ -18,25 +18,38 @@ from src.llm_client import LLMClient
 # populated in it today; a Puri/BBSR device simply returns no rows, handled the same as
 # any other "no report data for this device" case (see fetch_report_data).
 REPORT_DB_NAME = "watco_stream_db"
-REPORT_METRICS = ("pressure", "flow", "totalizer")
-REPORT_GRANULARITIES = ("5min", "hourly", "daily", "monthly")
+# Confirmed live against the real DB (2026-08-29): the old per-metric tables
+# (pressure_5min, flow_hourly, totalizer_daily, ...) are gone. The schema is now one
+# table per device type per granularity (inlet_5min, inlet_hourly, outlet_5min,
+# outlet_hourly), each row holding every sensor's JSONB {"HH:MM": value} bucket for one
+# device_id/pid/metric_date — device type is which table a row lives in, not a `type`
+# column, and there is no daily/monthly rollup at all anymore.
+INLET_METRICS = ("pressure", "flow", "totalizer", "level")
+OUTLET_METRICS = ("pressure", "flow", "totalizer", "chlorine", "m_flow", "m_totalizer")
+REPORT_METRICS = tuple(dict.fromkeys(INLET_METRICS + OUTLET_METRICS))
+REPORT_GRANULARITIES = ("5min", "hourly")
+
+
+def _metrics_for(device_type: str) -> tuple[str, ...]:
+    """Which sensor columns exist for this device type — level is inlet-only,
+    chlorine/m_flow/m_totalizer are outlet-only. Used both to fan out "all" and to skip
+    a specific metric that doesn't apply to a given point's device type."""
+    return INLET_METRICS if device_type == "inlet" else OUTLET_METRICS
+
 
 REPORT_WINDOW_SYSTEM_PROMPT = (
     "Given a question about a historical/aggregated sensor report and today's date, "
     "extract the time window it's asking about. Reply with exactly 4 lines, nothing "
     "else:\n"
-    "Line 1: metric — one of pressure, flow, totalizer, or all (if the question doesn't "
-    "name one specifically).\n"
-    "Line 2: granularity — one of 5min, hourly, daily, monthly.\n"
+    "Line 1: metric — one of pressure, flow, totalizer, level, chlorine, m_flow, "
+    "m_totalizer, or all (if the question doesn't name one specifically). level only "
+    "exists for an inlet; chlorine/m_flow/m_totalizer only for an outlet — 'all' means "
+    "whichever of these the matched device actually has.\n"
+    "Line 2: granularity — one of 5min, hourly. There is no daily or monthly rollup "
+    "table anymore.\n"
     "  - 5min: the question is phrased in minutes (\"last 10 minutes\", \"last half hour\").\n"
-    "  - hourly: phrased in hours (\"last 3 hours\"), or a single day where an "
-    "hour-by-hour breakdown/trend is implied.\n"
-    "  - daily: a single day, a range of days, a week, or the CURRENT (still in "
-    "progress) month — the current month's own monthly total isn't finalized until the "
-    "month ends, so an in-progress month is reported from its daily rows instead.\n"
-    "  - monthly: a fully completed PAST month, for pressure or flow only — there is no "
-    "monthly totalizer table at all, so a totalizer question ALWAYS uses daily "
-    "(summed across the month), even for a fully completed past month.\n"
+    "  - hourly: everything else — a number of hours, a single day, a range of days, a "
+    "week, or a month — read and summarized from the hourly buckets.\n"
     "Line 3: start_date — YYYY-MM-DD, the first calendar day the window covers "
     "(inclusive). For an hour/minute-scale window, this is still just the day it falls "
     "on — exact minute/hour filtering happens later from the fetched data, not here.\n"
@@ -66,8 +79,8 @@ def strip_date_phrases(question: str) -> str:
 
 @dataclass
 class ReportWindow:
-    metric: str  # "pressure" | "flow" | "totalizer" | "all"
-    granularity: str  # "5min" | "hourly" | "daily" | "monthly"
+    metric: str  # one of REPORT_METRICS, or "all"
+    granularity: str  # "5min" | "hourly"
     start_date: date
     end_date: date  # inclusive
 
@@ -136,9 +149,9 @@ def _pg_connect(connector: dict):
 class PointReport:
     point: DevicePoint
     metric: str
-    # granularity in {"daily", "monthly"}: {date_or_month_str: value}, one entry per
-    # period in range. granularity in {"5min", "hourly"}: {date_str: {"HH:MM": value}},
-    # one entry per day in range. Empty dict means no rows at all for this point/metric.
+    # {date_str: {"HH:MM": value}}, one entry per day in range. Empty dict means no rows
+    # at all for this point/metric (including a metric that doesn't apply to this
+    # point's device type, e.g. "level" on an outlet).
     values: dict
 
 
@@ -154,7 +167,6 @@ def fetch_report_data(
     connector = _space_postgres_connector(space_id)
     if connector is None:
         return None
-    metrics = REPORT_METRICS if window.metric == "all" else (window.metric,)
 
     reports: list[PointReport] = []
     conn = None
@@ -162,6 +174,7 @@ def fetch_report_data(
         conn = _pg_connect(connector)
         cur = conn.cursor()
         for point in points:
+            metrics = _metrics_for(point.device_type) if window.metric == "all" else (window.metric,)
             for metric in metrics:
                 reports.append(_fetch_one(cur, point, metric, window))
     except Exception:
@@ -173,71 +186,18 @@ def fetch_report_data(
 
 
 def _fetch_one(cur, point: DevicePoint, metric: str, window: ReportWindow) -> PointReport:
-    # No totalizer_monthly table exists at all (see REPORT_WINDOW_SYSTEM_PROMPT) — a
-    # totalizer's monthly figure is just its daily rows summed anyway, so silently
-    # redirect here rather than relying solely on the classifier prompt to never ask
-    # for it (it also can't, when metric="all" bundles totalizer with pressure/flow,
-    # which DO have monthly tables).
-    granularity = "daily" if (metric == "totalizer" and window.granularity == "monthly") else window.granularity
-    table = f"{metric}_{granularity}"
-    if metric == "totalizer" and window.granularity == "monthly":
-        # Sum the daily rows into one monthly-shaped total, same key convention as a
-        # real monthly row (see the else branch below) so build_report_context doesn't
-        # need to know this redirect happened.
-        cur.execute(
-            f"SELECT value FROM {table} "  # noqa: S608
-            "WHERE device_id=%s AND pid=%s AND type=%s AND metric_date BETWEEN %s AND %s",
-            (point.device_id, point.pid, point.device_type, window.start_date, window.end_date),
-        )
-        rows = cur.fetchall()
-        values = {window.start_date.replace(day=1).isoformat(): sum(v for (v,) in rows)} if rows else {}
-        return PointReport(point=point, metric=metric, values=values)
-    if granularity == "daily":
-        cur.execute(
-            f"SELECT metric_date, value FROM {table} "  # noqa: S608 (table from a closed whitelist, see REPORT_GRANULARITIES/REPORT_METRICS)
-            "WHERE device_id=%s AND pid=%s AND type=%s AND metric_date BETWEEN %s AND %s "
-            "ORDER BY metric_date",
-            (point.device_id, point.pid, point.device_type, window.start_date, window.end_date),
-        )
-        values = {d.isoformat(): v for d, v in cur.fetchall()}
-        today = date.today()
-        if (
-            metric != "totalizer"  # cumulative counter — its daily value isn't an average
-            # of hourly readings (confirmed against real data), so there's no safe way to
-            # approximate it before the real rollup lands.
-            and window.start_date <= today <= window.end_date
-            and today.isoformat() not in values
-        ):
-            # Today's own daily row is only written once the day completes — a window
-            # that legitimately includes today would otherwise silently drop it (see
-            # build_report_block's chart-category intersection). Approximate it as the
-            # average of whatever hours have landed so far.
-            cur.execute(
-                f"SELECT value_json FROM {metric}_hourly "  # noqa: S608
-                "WHERE device_id=%s AND pid=%s AND type=%s AND metric_date=%s",
-                (point.device_id, point.pid, point.device_type, today),
-            )
-            row = cur.fetchone()
-            if row and row[0]:
-                readings = list(row[0].values())
-                if readings:
-                    values[today.isoformat()] = sum(readings) / len(readings)
-    elif granularity in ("hourly", "5min"):
-        cur.execute(
-            f"SELECT metric_date, value_json FROM {table} "  # noqa: S608
-            "WHERE device_id=%s AND pid=%s AND type=%s AND metric_date BETWEEN %s AND %s "
-            "ORDER BY metric_date",
-            (point.device_id, point.pid, point.device_type, window.start_date, window.end_date),
-        )
-        values = {d.isoformat(): vj for d, vj in cur.fetchall()}
-    else:  # monthly — one row per calendar month, keyed by that month's first-of-month date
-        cur.execute(
-            f"SELECT metric_month, value FROM {table} "  # noqa: S608
-            "WHERE device_id=%s AND pid=%s AND type=%s AND metric_month BETWEEN %s AND %s "
-            "ORDER BY metric_month",
-            (point.device_id, point.pid, point.device_type, window.start_date, window.end_date),
-        )
-        values = {m.isoformat(): v for m, v in cur.fetchall()}
+    if metric not in _metrics_for(point.device_type):
+        # e.g. "level" asked of an outlet, or "chlorine" asked of an inlet — no such
+        # column on this device type's table, same as any other no-data case.
+        return PointReport(point=point, metric=metric, values={})
+    table = f"{point.device_type}_{window.granularity}"
+    cur.execute(
+        f"SELECT metric_date, {metric} FROM {table} "  # noqa: S608 (table/column from a closed whitelist — device_type/granularity/metric)
+        "WHERE device_id=%s AND pid=%s AND metric_date BETWEEN %s AND %s "
+        "ORDER BY metric_date",
+        (point.device_id, point.pid, window.start_date, window.end_date),
+    )
+    values = {d.isoformat(): vj for d, vj in cur.fetchall()}
     return PointReport(point=point, metric=metric, values=values)
 
 
@@ -250,7 +210,6 @@ def build_report_context(
     by_point: dict[tuple[str, str, str, str], PointReport] = {
         (r.point.device_id, r.point.pid, r.point.device_type, r.metric): r for r in reports
     }
-    metrics = REPORT_METRICS if window.metric == "all" else (window.metric,)
     window_label = (
         window.start_date.isoformat()
         if window.start_date == window.end_date
@@ -261,6 +220,7 @@ def build_report_context(
         lines = [f"Place: {place.place_name}"]
         for p in place.points:
             label = f"{p.location} ({p.device_type})"
+            metrics = _metrics_for(p.device_type) if window.metric == "all" else (window.metric,)
             for metric in metrics:
                 report = by_point.get((p.device_id, p.pid, p.device_type, metric))
                 if report is None or not report.values:
@@ -277,10 +237,10 @@ def infer_chart_kind(question: str) -> str:
 
 
 def _point_values_flat(report: PointReport) -> dict[str, float]:
-    """Normalizes daily/monthly values (already flat: {period: value}) and hourly/5min
-    values (nested: {day: {"HH:MM": value}}) into one flat {label: value} — an
-    hourly/5min label combines the day and the intraday bucket ("2026-08-05 14:00")
-    since each is its own real data point."""
+    """Flattens {day: {"HH:MM": value}} into one {label: value} dict — a label combines
+    the day and the intraday bucket ("2026-08-05 14:00") since each is its own real data
+    point. `val` is never anything but a dict now (only 5min/hourly granularities exist),
+    but the isinstance guard costs nothing and keeps this safe if that ever changes."""
     flat: dict[str, float] = {}
     for key, val in report.values.items():
         if isinstance(val, dict):
@@ -300,12 +260,12 @@ def _report_entries(
     routinely share a sub-place name (both commonly have one called "ESR"), and without
     the prefix there'd be no way to tell which place a given row/series belongs to."""
     multi_place = len(matches) > 1
-    metrics = REPORT_METRICS if window.metric == "all" else (window.metric,)
     by_point = {(r.point.device_id, r.point.pid, r.point.device_type, r.metric): r for r in reports}
     entries: list[tuple[str, dict[str, float]]] = []
     missing: list[str] = []
     for place in matches:
         for p in place.points:
+            metrics = _metrics_for(p.device_type) if window.metric == "all" else (window.metric,)
             for metric in metrics:
                 label = f"{place.place_name} — {p.location} ({p.device_type})" if multi_place else f"{p.location} ({p.device_type})"
                 if len(metrics) > 1:

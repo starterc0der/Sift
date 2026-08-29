@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 
 // Same {title, categories, series} spec as BarChart (see src/generate/answer.py's
 // ChartParser) but rendered as a gradient area/line — one fill+stroke per series, same
@@ -33,23 +33,53 @@ function truncate(text, max) {
 }
 
 const ISO_DATE_RE = /^\d{4}-(\d{2})-(\d{2})$/;
+// Hourly/5min report categories are "2026-08-27 14:00" (see reports._point_values_flat)
+// — the plain-date regex above doesn't match these, so they fell through to a blind
+// 8-char truncate ("2026-08-") that dropped the actual time-of-day entirely.
+const ISO_DATETIME_RE = /^\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2})$/;
 
 // "2026-08-05" truncated at a fixed character count all collapse to the same "2026-08-"
 // prefix (the actual distinguishing part, the day, is what gets cut) — show month-day
-// for a recognized date instead of blindly chopping from the front.
+// (and the time-of-day, when present) for a recognized date instead of blindly chopping
+// from the front.
 function fmtCategory(cat) {
   const s = String(cat);
-  const m = ISO_DATE_RE.exec(s);
-  return m ? `${m[1]}-${m[2]}` : truncate(s, 8);
+  const dt = ISO_DATETIME_RE.exec(s);
+  if (dt) return `${dt[1]}-${dt[2]} ${dt[3]}`;
+  const d = ISO_DATE_RE.exec(s);
+  return d ? `${d[1]}-${d[2]}` : truncate(s, 8);
 }
 
 export function TrendChart({ chart }) {
   const { title, categories, series } = chart;
   const gradientBase = useId();
   const [hoverIdx, setHoverIdx] = useState(null);
+  const wrapRef = useRef(null);
+  const svgRef = useRef(null);
+  const tooltipRef = useRef(null);
+  // Real rendered pixel widths, measured from the DOM — the SVG renders at its literal
+  // WIDTH (viewBox units == px) when scrolling, but is stretched to fill the wrap's box
+  // otherwise (see CSS), so viewBox units alone don't reliably convert to on-screen px in
+  // both modes. Measuring sidesteps that entirely instead of special-casing each mode.
+  const [svgW, setSvgW] = useState(null);
+  const [tooltipW, setTooltipW] = useState(0);
   const n = categories.length;
   const WIDTH = Math.max(MIN_WIDTH, n * PX_PER_CATEGORY);
   const X1 = WIDTH - X1_PAD;
+  // Many-category charts scroll horizontally (rag-chart__hscroll) — that wrap's
+  // overflow-x:auto forces overflow-y's *computed* value to auto too (CSS won't leave
+  // one axis visible while the other isn't), clipping the default upward-pointing
+  // tooltip against the wrap's own top edge. Anchoring downward instead avoids that; the
+  // non-scrolling wrap has no overflow rule at all, so its upward tooltip is never
+  // clipped and keeps the original anchor.
+  const scrolls = WIDTH > MIN_WIDTH;
+
+  useLayoutEffect(() => {
+    if (svgRef.current) setSvgW(svgRef.current.getBoundingClientRect().width);
+  }, [WIDTH]);
+  useLayoutEffect(() => {
+    if (hoverIdx != null && tooltipRef.current) setTooltipW(tooltipRef.current.getBoundingClientRect().width);
+  }, [hoverIdx]);
 
   const allValues = series.flatMap((s) => s.values);
   const dataMin = Math.min(...allValues);
@@ -82,11 +112,35 @@ export function TrendChart({ chart }) {
   // "show at most 6" cap that left most of a wide, scrollable chart unlabeled.
   const labelEvery = Math.max(1, Math.ceil(n / Math.max(1, Math.floor((X1 - X0) / 55))));
 
+  // Centering the tooltip on the hovered point (translateX(-50%)) pushed half its own
+  // width past the container's edge for a point near the start/end of the chart —
+  // confirmed live, hovering the first/last few buckets. Clamping keeps it fully inside.
+  //
+  // The clamp bound is the wrap's CURRENTLY VISIBLE scrolled window, not the full
+  // content width — confirmed live, this got the left edge right but not the right: for
+  // a wide (scrolling) chart the wrap's own clientWidth is narrower than the SVG's full
+  // content width, so clamping against the SVG's width still let the tooltip land past
+  // the visible edge, just scrolled out of view rather than off-page. scrollLeft shifts
+  // both bounds so this holds regardless of current scroll position; in the
+  // non-scrolling case scrollLeft is always 0 and clientWidth == the SVG's own width, so
+  // the same formula reduces to the original unscrolled behavior.
+  const scale = svgW ? svgW / WIDTH : 1;
+  const scrollLeft = wrapRef.current?.scrollLeft ?? 0;
+  const viewportW = wrapRef.current?.clientWidth ?? svgW ?? WIDTH;
+  const tooltipLeft =
+    hoverIdx == null
+      ? 0
+      : Math.min(
+          Math.max(xAt(hoverIdx) * scale - tooltipW / 2, scrollLeft),
+          Math.max(scrollLeft, scrollLeft + viewportW - tooltipW)
+        );
+
   return (
     <div className="rag-chart">
       {title && <div className="rag-chart__title">{title}</div>}
-      <div className={`rag-chart-hover-wrap${WIDTH > MIN_WIDTH ? " rag-chart__hscroll" : ""}`}>
+      <div ref={wrapRef} className={`rag-chart-hover-wrap${WIDTH > MIN_WIDTH ? " rag-chart__hscroll" : ""}`}>
         <svg
+          ref={svgRef}
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
           width={WIDTH}
           className="rag-chart__svg"
@@ -139,7 +193,14 @@ export function TrendChart({ chart }) {
           ))}
         </svg>
         {hoverIdx != null && (
-          <div className="rag-chart-tooltip" style={{ left: `${(xAt(hoverIdx) / WIDTH) * 100}%`, top: "6%" }}>
+          <div
+            ref={tooltipRef}
+            className="rag-chart-tooltip"
+            style={{
+              left: `${tooltipLeft}px`,
+              ...(scrolls ? { top: "4%", transform: "translate(0, 0)" } : { top: "6%", transform: "translate(0, -100%)" }),
+            }}
+          >
             <div className="rag-chart-tooltip__title">{categories[hoverIdx]}</div>
             {plotted.map((s) => (
               <div key={s.name} className="rag-chart-tooltip__row">
