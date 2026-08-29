@@ -698,8 +698,16 @@
    for readability. Splitting these two jobs across two elements is what fixes a
    scrollbar that otherwise hugs the narrow column instead of the window edge. */
 .rag-chat__messages-viewport { flex: 1; overflow-y: auto; }
-.rag-chat__messages { padding: 24px; display: flex; flex-direction: column; gap: 12px; width: 100%; }
-.rag-chat__composer { display: flex; gap: 10px; padding: 16px 24px; border-top: 1px solid var(--border); width: 100%; }
+/* Centered/capped, not just full-width — the comment above already said this was the
+   intent, but the rule itself never actually did it (confirmed live: on a wide window
+   the whole conversation sat flush against the sidebar with every bit of leftover width
+   dumped on the right, unlike a chat reading column, which keeps a balanced gap on both
+   sides). 1040px comfortably fits both a normal prose bubble (980px cap) and a
+   report chart's wider card (see TrendChart's PX_PER_CATEGORY) without re-cramping
+   either. The composer matches so the input row lines up under the messages instead of
+   spanning edge-to-edge below a narrower column. */
+.rag-chat__messages { padding: 24px; display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 1040px; margin: 0 auto; }
+.rag-chat__composer { display: flex; gap: 10px; padding: 16px 24px; border-top: 1px solid var(--border); width: 100%; max-width: 1040px; margin: 0 auto; }
 .rag-chat__composer .rag-input { margin: 0; }
 .rag-chat__composer .rag-btn, .rag-chat__composer .rag-btn--ghost { margin-top: 0; flex-shrink: 0; }
 

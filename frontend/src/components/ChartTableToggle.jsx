@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { BarChart } from "./BarChart.jsx";
 import { TrendChart } from "./TrendChart.jsx";
 import { DataTable } from "./DataTable.jsx";
@@ -12,11 +12,29 @@ import { cls } from "./RagAtoms.jsx";
 // when there's no data at all — the caller already skips rendering in that case.
 export function ChartTableToggle({ chart, table }) {
   const [view, setView] = useState("chart");
+  const cardRef = useRef(null);
+  // The card shrink-wraps to whichever view is currently mounted (only one of chart/
+  // table renders at a time) — a table's real content width and a chart's own natural
+  // width are rarely the same, so switching views visibly resized the whole card,
+  // worst on BarChart: confirmed live, its SVG (width:100% CSS) collapses to its small
+  // fixed intrinsic size in a shrink-wrap parent exactly like TrendChart's did before
+  // that got a real per-category width, so toggling to the table (a real, wider,
+  // content-sized box) then back to the chart visibly shrank the card back down.
+  // Remembering the widest size this card has ever actually needed and floor-ing future
+  // renders there stops the shrink — and as a side effect gives BarChart real room to
+  // stretch into once the table view has established it, without needing BarChart to
+  // know its own container size.
+  const [minW, setMinW] = useState(0);
+  useLayoutEffect(() => {
+    const w = cardRef.current?.getBoundingClientRect().width;
+    if (w && w > minW) setMinW(w);
+  }, [view, minW]);
+
   if (!chart) return table ? <DataTable table={table} /> : null;
   if (!table) return chart.kind === "trend" ? <TrendChart chart={chart} /> : <BarChart chart={chart} />;
 
   return (
-    <div className="rag-chart">
+    <div className="rag-chart" ref={cardRef} style={minW ? { minWidth: minW } : undefined}>
       <div className="rag-chart__head">
         {chart.title && <div className="rag-chart__title">{chart.title}</div>}
         <div className="rag-chart-toggle" role="group" aria-label="Switch between graph and table view">
