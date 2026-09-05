@@ -10,7 +10,14 @@ import { cls } from "./RagAtoms.jsx";
 // the reference UX. `chart` is only ever missing when the data has no shared axis to
 // plot at all (e.g. a single day's totals); `table` is missing only alongside `chart`,
 // when there's no data at all — the caller already skips rendering in that case.
+//
+// `chart` is normally one {title, kind, categories, series} spec, but the SQL agent
+// sends a *list* of them when the question explicitly asked for separate charts per
+// sensor (see sql_agent._split_chart_by_series) — series on very different scales
+// (e.g. flow 0-140 vs level 0-9) squash flat on one shared axis otherwise. The table
+// view stays a single combined table either way; only the chart view multiplies.
 export function ChartTableToggle({ chart, table }) {
+  const charts = Array.isArray(chart) ? chart : chart ? [chart] : [];
   const [view, setView] = useState("chart");
   const cardRef = useRef(null);
   // The card shrink-wraps to whichever view is currently mounted (only one of chart/
@@ -30,13 +37,21 @@ export function ChartTableToggle({ chart, table }) {
     if (w && w > minW) setMinW(w);
   }, [view, minW]);
 
-  if (!chart) return table ? <DataTable table={table} /> : null;
-  if (!table) return chart.kind === "trend" ? <TrendChart chart={chart} /> : <BarChart chart={chart} />;
+  if (charts.length === 0) return table ? <DataTable table={table} /> : null;
+  if (!table) {
+    return (
+      <>
+        {charts.map((c, i) =>
+          c.kind === "trend" ? <TrendChart key={i} chart={c} /> : <BarChart key={i} chart={c} />
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="rag-chart" ref={cardRef} style={minW ? { minWidth: minW } : undefined}>
       <div className="rag-chart__head">
-        {chart.title && <div className="rag-chart__title">{chart.title}</div>}
+        {charts.length === 1 && charts[0].title && <div className="rag-chart__title">{charts[0].title}</div>}
         <div className="rag-chart-toggle" role="group" aria-label="Switch between graph and table view">
           <button
             type="button"
@@ -65,9 +80,15 @@ export function ChartTableToggle({ chart, table }) {
           </button>
         </div>
       </div>
-      {view === "chart"
-        ? (chart.kind === "trend" ? <TrendChart chart={chart} embedded /> : <BarChart chart={chart} embedded />)
-        : <DataTable table={table} />}
+      {view === "chart" ? (
+        <div style={charts.length > 1 ? { display: "flex", flexDirection: "column", gap: 14 } : undefined}>
+          {charts.map((c, i) =>
+            c.kind === "trend" ? <TrendChart key={i} chart={c} embedded={charts.length === 1} /> : <BarChart key={i} chart={c} embedded={charts.length === 1} />
+          )}
+        </div>
+      ) : (
+        <DataTable table={table} />
+      )}
     </div>
   );
 }

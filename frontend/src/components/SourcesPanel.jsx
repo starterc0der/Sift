@@ -76,22 +76,39 @@ function useIngestProgress(source, onSettled) {
   return progress;
 }
 
-function SourceRow({ source, onRefresh, onOpenDetail }) {
+// "412 files · 2,180 chunks" for a repo, "38 chunks" for anything else, nothing until
+// indexing has actually produced a real count (see Sources & Connectors Cards.dc.html).
+function plural(n, noun) {
+  return `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+function sourceStat(source) {
+  if (source.status !== "ready") return null;
+  if (source.file_count > 0) return `${plural(source.file_count, "file")} · ${plural(source.chunk_count, "chunk")}`;
+  if (source.chunk_count > 0) return plural(source.chunk_count, "chunk");
+  return null;
+}
+
+function SourceCard({ source, onRefresh, onOpenDetail }) {
   const progress = useIngestProgress(source, onRefresh);
+  const stat = sourceStat(source);
   return (
-    <div className="rag-source-row rag-source-row--clickable" onClick={() => onOpenDetail(source.id)}>
-      <div className="rag-source-row__main">
+    <div className="rag-card rag-card--clickable" onClick={() => onOpenDetail(source.id)}>
+      <div className="rag-card__top">
         <SourceBadge kind={source.kind} />
-        <span className="rag-source-row__name">{source.name}</span>
-        <span className="rag-source-row__added">{timeAgo(source.created_at)}</span>
-        {source.status === "ingesting" && (
-          <>
-            <IngestRing progress={progress || { message: "Ingesting…", files_done: 0, files_total: 0 }} />
-            <span className="rag-dim rag-source-row__stat">{progress?.message || "Ingesting…"}</span>
-          </>
-        )}
+        <StatusPill status={source.status} />
       </div>
-      <StatusPill status={source.status} />
+      <div className="rag-card__name">{source.name}</div>
+      {source.status === "ingesting" && (
+        <div className="rag-card__ingest">
+          <IngestRing progress={progress || { message: "Ingesting…", files_done: 0, files_total: 0 }} />
+          <span className="rag-dim" style={{ fontSize: 12 }}>{progress?.message || "Ingesting…"}</span>
+        </div>
+      )}
+      <div className="rag-card__footer">
+        <span className="rag-card__added">{timeAgo(source.created_at)}</span>
+        {stat && <span className="rag-card__stat">{stat}</span>}
+      </div>
     </div>
   );
 }
@@ -372,9 +389,9 @@ export function SourcesMain({
               : "No sources match this filter."}
           </p>
         ) : (
-          <div className="rag-source-list">
+          <div className="rag-card-grid">
             {filtered.map((s) => (
-              <SourceRow key={s.id} source={s} onRefresh={onRefresh} onOpenDetail={setDetailId} />
+              <SourceCard key={s.id} source={s} onRefresh={onRefresh} onOpenDetail={setDetailId} />
             ))}
           </div>
         )}

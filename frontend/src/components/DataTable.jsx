@@ -18,7 +18,14 @@ export function DataTable({ table }) {
           {rows.map((row, ri) => (
             <tr key={ri}>
               {row.map((cell, ci) => (
-                <td key={ci}>{cell === "" ? "—" : String(cell)}</td>
+                // A plain object/array cell (e.g. a JSON/JSONB column the SQL agent
+                // selected raw) must never reach String() — JS's default toString on a
+                // plain object is the literal text "[object Object]", not an error, so
+                // this was silently shipping unreadable cells. JSON.stringify at least
+                // shows the real content.
+                <td key={ci}>
+                  {cell === "" ? "—" : cell === null ? "No data" : typeof cell === "object" ? JSON.stringify(cell) : String(cell)}
+                </td>
               ))}
             </tr>
           ))}

@@ -167,6 +167,15 @@ def init_db(db_path: str) -> None:
             conn.execute("ALTER TABLE messages ADD COLUMN cache_match_score REAL")
         if "user_id" not in columns:
             conn.execute("ALTER TABLE messages ADD COLUMN user_id TEXT REFERENCES users(id)")
+        connector_columns = {row["name"] for row in conn.execute("PRAGMA table_info(connectors)")}
+        if "schema_doc" not in connector_columns:
+            # schema_doc: the user-ingested txt describing this connector's tables/columns
+            # (prose, what each one means) — fed to the SQL-writing LLM as-is. schema_introspected:
+            # the REAL {table: {column: pg_type}} read live via information_schema (src/connectors/
+            # sql_agent.py:introspect_schema), stored as JSON — ground truth generated SQL is
+            # validated against, since the user's prose doc can drift from the actual schema.
+            conn.execute("ALTER TABLE connectors ADD COLUMN schema_doc TEXT")
+            conn.execute("ALTER TABLE connectors ADD COLUMN schema_introspected TEXT")
         chat_columns = {row["name"] for row in conn.execute("PRAGMA table_info(chats)")}
         if "memory_summary" not in chat_columns:
             conn.execute("ALTER TABLE chats ADD COLUMN memory_summary TEXT NOT NULL DEFAULT ''")

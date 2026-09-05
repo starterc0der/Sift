@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from datetime import date
 from unittest.mock import patch
 
 from src.config import Settings
-from src.connectors.live_data import DevicePoint
-from src.connectors.reports import PointReport, ReportWindow
+from src.connectors.sql_agent import ChartDetectionTrace, SqlAgentTrace, SqlAttemptTrace
 from src.index.schema import CodeChunk
 from src.pipeline import Pipeline
 
@@ -17,26 +15,12 @@ Outlets (sub-places):
 - device_id=00-00-54-5F-05-FC, pid=FC3, sub_place=Mahtab_Nagar
 """
 
-_ESR_POINT = DevicePoint("inlet", "00-00-54-5F-05-FC", "FC1", "ESR")
-_MAHTAB_POINT = DevicePoint("outlet", "00-00-54-5F-05-FC", "FC3", "Mahtab_Nagar")
 
-
-class _FakeWindowResolver:
-    def __init__(self, window: ReportWindow | None) -> None:
-        self.window = window
-        self.calls: list[tuple[str, date]] = []
-
-    def resolve(self, question: str, today: date) -> ReportWindow | None:
-        self.calls.append((question, today))
-        return self.window
-
-
-def _pipeline_stub(window: ReportWindow | None) -> tuple[Pipeline, _FakeWindowResolver]:
+def _pipeline_stub() -> Pipeline:
     pipeline = Pipeline.__new__(Pipeline)
     pipeline.settings = Settings()
-    resolver = _FakeWindowResolver(window)
-    pipeline.report_window_resolver = resolver
-    return pipeline, resolver
+    pipeline.llm = object()  # never actually called — run_sql_agent is mocked below
+    return pipeline
 
 
 def _chunk(code: str) -> CodeChunk:
@@ -46,135 +30,118 @@ def _chunk(code: str) -> CodeChunk:
     )
 
 
-_WINDOW = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
+def _agent_trace(**overrides) -> SqlAgentTrace:
+    fields = dict(question="q", schema_doc_chars=1, final_sql="SELECT ... LIMIT 2000")
+    fields.update(overrides)
+    return SqlAgentTrace(**fields)
 
 
-@patch("src.pipeline.fetch_report_data")
-def test_try_report_answer_matches_place_and_builds_a_table(mock_fetch) -> None:
-    pipeline, resolver = _pipeline_stub(_WINDOW)
-    mock_fetch.return_value = [
-        PointReport(point=_ESR_POINT, metric="pressure", values={"2026-08-05": 3.2}),
-        PointReport(point=_MAHTAB_POINT, metric="pressure", values={"2026-08-05": 2.9}),
-    ]
+@patch("src.pipeline.run_sql_agent")
+@patch("src.pipeline.space_postgres_connector")
+def test_try_report_answer_returns_none_without_a_connector(mock_connector, mock_run) -> None:
+    mock_connector.return_value = None
+    pipeline = _pipeline_stub()
 
-    text, table, chart, tool_trace = pipeline._try_report_answer(
-        "pressure report for zone 8 on august 5", "space1", [_chunk(PLACE_DOC)]
-    )
-
-    assert text == ""
-    # A table and a chart are always both built now (see build_report_block) — the
-    # frontend toggles between them instead of the pipeline guessing from wording.
-    assert chart is not None
-    assert table["columns"] == ["Sub-place", "Value"]
-    assert ["ESR (inlet)", 3.2] in table["rows"]
-    assert ["Mahtab_Nagar (outlet)", 2.9] in table["rows"]
-    assert tool_trace.matched_places == ["Zone_08_Krushak_Bazar"]
-    assert tool_trace.metric == "pressure" and tool_trace.granularity == "daily"
-    # resolver got the real question, not something hardcoded
-    assert resolver.calls[0][0] == "pressure report for zone 8 on august 5"
+    assert pipeline._try_report_answer("pressure last week", "space1", []) is None
+    mock_run.assert_not_called()
 
 
-@patch("src.pipeline.fetch_report_data")
-def test_try_report_answer_builds_a_chart_alongside_the_table(mock_fetch) -> None:
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 6))
-    pipeline, _resolver = _pipeline_stub(window)
-    mock_fetch.return_value = [
-        PointReport(point=_ESR_POINT, metric="pressure", values={"2026-08-05": 3.1, "2026-08-06": 3.2}),
-    ]
+@patch("src.pipeline.run_sql_agent")
+@patch("src.pipeline.space_postgres_connector")
+def test_try_report_answer_returns_none_without_a_schema_doc(mock_connector, mock_run) -> None:
+    mock_connector.return_value = {"schema_doc": None}
+    pipeline = _pipeline_stub()
 
-    text, table, chart, _tool_trace = pipeline._try_report_answer(
-        "show me the pressure trend for zone 8", "space1", [_chunk(PLACE_DOC)],
-    )
-
-    # Two categories route the table to its multi-column shape — both representations
-    # of the same data are present, no wants_chart guess involved.
-    assert table["columns"] == ["Sub-place", "2026-08-05", "2026-08-06"]
-    assert chart["kind"] == "trend"
-    assert chart["categories"] == ["2026-08-05", "2026-08-06"]
-    assert chart["series"] == [{"name": "ESR (inlet)", "values": [3.1, 3.2]}]
+    assert pipeline._try_report_answer("pressure last week", "space1", []) is None
+    mock_run.assert_not_called()
 
 
-@patch("src.pipeline.fetch_report_data")
-def test_try_report_answer_uses_bar_kind_when_explicitly_asked(mock_fetch) -> None:
-    window = ReportWindow("pressure", "daily", date(2026, 8, 5), date(2026, 8, 5))
-    pipeline, _resolver = _pipeline_stub(window)
-    mock_fetch.return_value = [PointReport(point=_ESR_POINT, metric="pressure", values={"2026-08-05": 3.1})]
+@patch("src.pipeline.run_sql_agent")
+@patch("src.pipeline.space_postgres_connector")
+def test_try_report_answer_sends_the_matched_place_s_real_device_ids_as_context(mock_connector, mock_run) -> None:
+    # This is the whole point of _build_place_context: the SQL-writing LLM gets the
+    # REAL device_id/pid for "zone 8" instead of having to guess one from the name.
+    mock_connector.return_value = {"schema_doc": "outlet_hourly: hourly readings."}
+    table = {"columns": ["metric_date", "pressure"], "rows": [["2026-08-05", 3.2]]}
+    mock_run.return_value = (table, None, _agent_trace())
+    pipeline = _pipeline_stub()
 
-    _text, _table, chart, _tool_trace = pipeline._try_report_answer(
-        "show me the pressure as a bar chart for zone 8", "space1", [_chunk(PLACE_DOC)],
-    )
+    pipeline._try_report_answer("pressure report for zone 8", "space1", [_chunk(PLACE_DOC)])
 
-    assert chart["kind"] == "bar"
+    place_context = mock_run.call_args.kwargs["place_context"]
+    assert "Zone_08_Krushak_Bazar" in place_context
+    assert "device_id=00-00-54-5F-05-FC" in place_context
+    assert "pid=FC1" in place_context and "pid=FC3" in place_context
+    assert "location=ESR" in place_context and "location=Mahtab_Nagar" in place_context
 
 
-def test_try_report_answer_returns_none_when_no_place_doc_chunk_present() -> None:
-    pipeline, _resolver = _pipeline_stub(_WINDOW)
+@patch("src.pipeline.run_sql_agent")
+@patch("src.pipeline.space_postgres_connector")
+def test_try_report_answer_still_tries_with_no_place_match_at_all(mock_connector, mock_run) -> None:
+    # A place match is optional context, not a requirement — the LLM can still filter
+    # by whatever name the question itself used (confirmed live, see sql_agent.py).
+    mock_connector.return_value = {"schema_doc": "device_tab: device catalog."}
+    table = {"columns": ["alias_name"], "rows": [["ZONE_11"], ["ZONE_29"]]}
+    mock_run.return_value = (table, None, _agent_trace())
+    pipeline = _pipeline_stub()
 
     result = pipeline._try_report_answer(
-        "pressure report for zone 8", "space1", [_chunk("Once upon a time in Ayodhya...")]
+        "which outlets are registered in bhubaneswar", "space1", [_chunk(PLACE_DOC)]
     )
 
-    assert result is None
+    assert result is not None
+    assert mock_run.call_args.kwargs["place_context"] == ""
+    tool_trace = result[3]
+    assert tool_trace.matched_places == []
 
 
-def test_try_report_answer_returns_none_when_question_matches_no_place() -> None:
-    pipeline, _resolver = _pipeline_stub(_WINDOW)
-
-    result = pipeline._try_report_answer("who is Krishna", "space1", [_chunk(PLACE_DOC)])
-
-    assert result is None
-
-
-def test_try_report_answer_returns_none_when_window_cannot_be_resolved() -> None:
-    pipeline, _resolver = _pipeline_stub(window=None)
-
-    result = pipeline._try_report_answer(
-        "pressure report for zone 8 sometime", "space1", [_chunk(PLACE_DOC)]
+@patch("src.pipeline.run_sql_agent")
+@patch("src.pipeline.space_postgres_connector")
+def test_try_report_answer_builds_table_chart_and_trace_from_run_sql_agent(mock_connector, mock_run) -> None:
+    mock_connector.return_value = {"schema_doc": "outlet_hourly: hourly readings."}
+    table = {"columns": ["metric_date", "pressure"], "rows": [["2026-08-05", 3.2]]}
+    chart = {"title": "t", "kind": "trend", "categories": ["2026-08-05"], "series": [{"name": "pressure", "values": [3.2]}]}
+    agent_trace = _agent_trace(
+        attempts=[SqlAttemptTrace(attempt=1, sql="SELECT metric_date, pressure FROM outlet_hourly", validation_ok=True, validation_reason="")],
+        final_sql="SELECT metric_date, pressure FROM outlet_hourly LIMIT 2000",
+        columns=["metric_date", "pressure"], row_count=1,
+        chart_detection=ChartDetectionTrace(method="simple", axis_column="metric_date", series_columns=["pressure"]),
     )
-
-    assert result is None
-
-
-@patch("src.pipeline.fetch_report_data")
-def test_try_report_answer_returns_none_when_no_postgres_connector_available(mock_fetch) -> None:
-    pipeline, _resolver = _pipeline_stub(_WINDOW)
-    mock_fetch.return_value = None
-
-    result = pipeline._try_report_answer("pressure report for zone 8", "space1", [_chunk(PLACE_DOC)])
-
-    assert result is None
-
-
-@patch("src.pipeline.fetch_report_data")
-def test_try_report_answer_narrates_honest_no_data_without_falling_back(mock_fetch) -> None:
-    # A matched place with a real Postgres connection but zero rows must still get a
-    # real (honest) answer, not a silent None-triggered fallback to the normal
-    # chunk-grounded answer describing the static catalog doc instead.
-    pipeline, _resolver = _pipeline_stub(_WINDOW)
-    mock_fetch.return_value = [PointReport(point=_ESR_POINT, metric="pressure", values={})]
+    mock_run.return_value = (table, chart, agent_trace)
+    pipeline = _pipeline_stub()
 
     result = pipeline._try_report_answer("pressure report for zone 8", "space1", [_chunk(PLACE_DOC)])
 
     assert result is not None
-    text, table, chart, _tool_trace = result
-    assert "no report data is available for any" in text.lower()
-    assert table is None and chart is None
+    text, out_table, out_chart, tool_trace = result
+    assert text == ""  # rows present -> no "no data" text, the table/chart carry the answer
+    assert out_table is table
+    assert out_chart is chart
+    assert tool_trace.matched_places == ["Zone_08_Krushak_Bazar"]
+    assert tool_trace.final_sql == agent_trace.final_sql
+    assert tool_trace.attempts == agent_trace.attempts
+    assert tool_trace.chart_detection == agent_trace.chart_detection
+    assert mock_run.call_args.args == (pipeline.llm, mock_connector.return_value, "pressure report for zone 8")
 
 
-@patch("src.pipeline.fetch_report_data")
-def test_try_report_answer_includes_available_data_despite_partial_missing(mock_fetch) -> None:
-    # The old LLM-generated version of this repeatedly (confirmed live) described only
-    # the missing sub-place and omitted the table entirely, even with other sub-places
-    # having real data. Building it in code removes that judgment call altogether.
-    pipeline, _resolver = _pipeline_stub(_WINDOW)
-    mock_fetch.return_value = [
-        PointReport(point=_ESR_POINT, metric="pressure", values={}),
-        PointReport(point=_MAHTAB_POINT, metric="pressure", values={"2026-08-05": 2.9}),
-    ]
+@patch("src.pipeline.run_sql_agent")
+@patch("src.pipeline.space_postgres_connector")
+def test_try_report_answer_says_so_when_the_query_ran_but_found_no_rows(mock_connector, mock_run) -> None:
+    mock_connector.return_value = {"schema_doc": "outlet_hourly: hourly readings."}
+    table = {"columns": ["metric_date", "pressure"], "rows": []}
+    mock_run.return_value = (table, None, _agent_trace())
+    pipeline = _pipeline_stub()
 
-    text, table, chart, _tool_trace = pipeline._try_report_answer(
-        "pressure report for zone 8", "space1", [_chunk(PLACE_DOC)]
-    )
+    text, _table, _chart, _tool_trace = pipeline._try_report_answer("pressure report for zone 8", "space1", [])
 
-    assert table == {"columns": ["Sub-place", "Value"], "rows": [["Mahtab_Nagar (outlet)", 2.9]]}
-    assert "ESR (inlet)" in text
+    assert text == "No report data found for this question."
+
+
+@patch("src.pipeline.run_sql_agent")
+@patch("src.pipeline.space_postgres_connector")
+def test_try_report_answer_returns_none_when_every_attempt_failed(mock_connector, mock_run) -> None:
+    mock_connector.return_value = {"schema_doc": "outlet_hourly: hourly readings."}
+    mock_run.return_value = (None, None, _agent_trace(error="All attempts failed validation or execution."))
+    pipeline = _pipeline_stub()
+
+    assert pipeline._try_report_answer("pressure report for zone 8", "space1", []) is None

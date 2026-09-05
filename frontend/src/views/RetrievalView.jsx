@@ -23,11 +23,12 @@ export const RETRIEVAL_STAGES = [
 ];
 
 // A live-data or report question (see Pipeline._try_live_data_answer /
-// _try_report_answer) skips rerank/compress entirely and fetches from Redis/Postgres
-// instead — its own stage in the rail, shown only when one of those paths actually ran,
-// right before "Final prompt" since the fetched data is what the prompt is built from.
+// _try_report_answer) skips rerank/compress entirely and fetches from Redis, or writes
+// and runs SQL against Postgres, instead — its own stage in the rail, shown only when
+// one of those paths actually ran, right before "Final prompt" since the fetched data
+// is what the prompt is built from.
 export function retrievalStagesFor(data) {
-  if (!data.live_data_tool && !data.report_tool) return RETRIEVAL_STAGES;
+  if (!data.live_data_tool && !data.sql_agent_tool) return RETRIEVAL_STAGES;
   const stages = [...RETRIEVAL_STAGES];
   stages.splice(5, 0, { id: "tool", title: "Tool called" });
   return stages;
@@ -81,10 +82,11 @@ function retrievalStageMeta(data, id) {
         const keys = t.redis_keys.length;
         return `${places} place${places === 1 ? "" : "s"} · ${keys} key${keys === 1 ? "" : "s"} fetched`;
       }
-      if (data.report_tool) {
-        const t = data.report_tool;
+      if (data.sql_agent_tool) {
+        const t = data.sql_agent_tool;
         const places = t.matched_places.length;
-        return `${places} place${places === 1 ? "" : "s"} · ${t.metric}/${t.granularity} · ${t.start_date}${t.start_date === t.end_date ? "" : ` to ${t.end_date}`}`;
+        const attempts = t.attempts.length;
+        return `${places} place${places === 1 ? "" : "s"} matched · ${attempts} SQL attempt${attempts === 1 ? "" : "s"}${t.final_sql ? "" : " · failed"}`;
       }
       return null;
     }
@@ -452,30 +454,70 @@ export function RetrievalSections({ data, visible }) {
         </RagSection>
       )}
 
-      {visible.tool && data.report_tool && (
+      {visible.tool && data.sql_agent_tool && (
         <RagSection
           id="tool"
           num="5b"
           title="Tool called"
-          description="Rerank/compress were skipped — this question resolved to a place match and a time window, and its historical reading was fetched from Postgres (watco_stream_db) instead."
-          plain="Look up which place(s) the question is about and which time window it covers, then pull that window's report data straight from the database — no chunk ranking needed once both are known."
+          description="Rerank/compress were skipped — this question resolved to a report, and a schema-grounded SQL agent wrote and ran a query against this space's connector instead of chunk-grounded generation."
+          plain="Look up which place(s) the question names (if any) for their real device ids, hand those plus the connector's own schema description to an LLM to write SQL, validate what it wrote against the real database schema, and run it — retrying once on any failure before giving up."
         >
-          <div className="rag-callout">
-            <span className="rag-callout__label">matched place(s)</span>
-            <p className="rag-mono">{data.report_tool.matched_places.join(", ")}</p>
-          </div>
-          <div className="rag-callout" style={{ marginTop: 10 }}>
-            <span className="rag-callout__label">resolved window</span>
-            <p className="rag-mono">
-              {data.report_tool.metric} · {data.report_tool.granularity} ·{" "}
-              {data.report_tool.start_date}
-              {data.report_tool.start_date === data.report_tool.end_date ? "" : ` to ${data.report_tool.end_date}`}
+          {data.sql_agent_tool.matched_places.length > 0 ? (
+            <div className="rag-callout">
+              <span className="rag-callout__label">matched place(s)</span>
+              <p className="rag-mono">{data.sql_agent_tool.matched_places.join(", ")}</p>
+            </div>
+          ) : (
+            <p className="rag-hint">
+              No place/device doc matched this question — the SQL below filters directly on whatever name the question itself used.
             </p>
+          )}
+          <p className="rag-hint" style={{ marginTop: 10 }}>SQL generation attempts, in order:</p>
+          <div className="rag-meta-trace">
+            {data.sql_agent_tool.attempts.map((a, i) => {
+              const ok = a.validation_ok && !a.execution_error;
+              return (
+                <div key={i} style={{ display: "flex", flexDirection: "column", gap: 4, padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                  <span className={ok ? "rag-dim" : "rag-error"} style={ok ? { color: "var(--accent2-ink)" } : undefined}>
+                    {ok ? "✓" : "✗"} attempt {a.attempt}
+                  </span>
+                  <pre className="rag-prompt" style={{ margin: 0 }}>{a.sql}</pre>
+                  {!a.validation_ok && <span className="rag-error">{a.validation_reason}</span>}
+                  {a.execution_error && <span className="rag-error">{a.execution_error}</span>}
+                </div>
+              );
+            })}
           </div>
-          <p className="rag-hint">Narrated context built from the fetched data, sent to the LLM:</p>
-          <div className="rag-prompt">
-            <pre>{data.report_tool.context}</pre>
-          </div>
+          {data.sql_agent_tool.final_sql && (
+            <>
+              <p className="rag-hint" style={{ marginTop: 10 }}>Final SQL that ran:</p>
+              <div className="rag-prompt">
+                <pre>{data.sql_agent_tool.final_sql}</pre>
+              </div>
+            </>
+          )}
+          {data.sql_agent_tool.table && (
+            <>
+              <p className="rag-hint" style={{ marginTop: 10 }}>
+                Exactly what the query above returned from the database — verify the answer against this, not the LLM:
+              </p>
+              <DataTable table={data.sql_agent_tool.table} />
+            </>
+          )}
+          {data.sql_agent_tool.chart_detection && data.sql_agent_tool.chart_detection.method !== "none" && (
+            <div className="rag-callout" style={{ marginTop: 10 }}>
+              <span className="rag-callout__label">chart detection · {data.sql_agent_tool.chart_detection.method}</span>
+              <p className="rag-mono">
+                {data.sql_agent_tool.chart_detection.axis_column
+                  ? `axis=${data.sql_agent_tool.chart_detection.axis_column} · series=${data.sql_agent_tool.chart_detection.series_columns.join(", ")}`
+                  : "declined — no chart"}
+              </p>
+              {data.sql_agent_tool.chart_detection.reasoning && (
+                <p className="rag-dim" style={{ marginTop: 4 }}>{data.sql_agent_tool.chart_detection.reasoning}</p>
+              )}
+            </div>
+          )}
+          {data.sql_agent_tool.error && <p className="rag-error" style={{ marginTop: 10 }}>{data.sql_agent_tool.error}</p>}
         </RagSection>
       )}
 
@@ -513,12 +555,12 @@ export function RetrievalSections({ data, visible }) {
               <span className="rag-stat__n">
                 {data.live_data_tool
                   ? data.live_data_tool.redis_keys.length
-                  : data.report_tool
-                    ? data.report_tool.matched_places.length
+                  : data.sql_agent_tool
+                    ? data.sql_agent_tool.attempts.length
                     : data.final_chunks.length}
               </span>
               <span className="rag-stat__l">
-                {data.live_data_tool ? "live keys in prompt" : data.report_tool ? "places in prompt" : "chunks in prompt"}
+                {data.live_data_tool ? "live keys in prompt" : data.sql_agent_tool ? "SQL attempts" : "chunks in prompt"}
               </span>
             </div>
             <div className="rag-stat">
@@ -526,7 +568,7 @@ export function RetrievalSections({ data, visible }) {
               <span className="rag-stat__l">characters</span>
             </div>
           </div>
-          {data.final_chunks.length === 0 && !data.live_data_tool && !data.report_tool && (
+          {data.final_chunks.length === 0 && !data.live_data_tool && !data.sql_agent_tool && (
             <RagEmptyStage title="No prompt was sent">
               <p>
                 With no chunks to ground an answer, the pipeline short-circuits before the

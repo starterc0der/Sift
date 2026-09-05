@@ -26,6 +26,14 @@ function patch(path, body) {
   });
 }
 
+function put(path, body) {
+  return request(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 function del(path) {
   return request(path, { method: "DELETE" });
 }
@@ -116,6 +124,11 @@ export const createConnector = (spaceId, body) => post(`/spaces/${spaceId}/conne
 export const retestConnector = (id) => post(`/connectors/${id}/test`, {});
 export const replaceConnectorCredentials = (id, body) => post(`/connectors/${id}/replace`, body);
 export const deleteConnector = (id) => del(`/connectors/${id}`);
+// Postgres-only: the prose description of the connector's tables/columns fed to the
+// generic SQL agent (see src/connectors/sql_agent.py) — separate from the connection
+// credentials above. Setting it also re-introspects the live schema server-side.
+export const getConnectorSchema = (id) => request(`/connectors/${id}/schema`);
+export const setConnectorSchema = (id, schemaDoc) => put(`/connectors/${id}/schema`, { schema_doc: schemaDoc });
 
 // ----------------------------------------------------------------- insights
 

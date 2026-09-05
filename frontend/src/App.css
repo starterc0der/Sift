@@ -59,7 +59,7 @@
 }
 .rag-password-field:has(.rag-password-field__toggle--text) .rag-input { padding-right: 56px; }
 .rag-btn {
-  margin-top: 10px; border: none; border-radius: 7px; padding: 9px 14px;
+  margin-top: 10px; border: none; border-radius: 7px; padding: 9px 14px; white-space: nowrap;
   background: var(--accent); color: white; font-weight: 600; font-size: 13.5px;
 }
 .rag-btn:hover:not(:disabled) { background: var(--accent-ink); }
@@ -488,8 +488,25 @@
   display: flex; flex-direction: column; gap: 6px; box-shadow: 0 20px 50px oklch(0% 0 0 / 0.2);
 }
 .rag-modal-card h2 { margin: 0 0 8px; font-size: 17px; }
-.rag-modal-card__actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+/* wrap onto a new row instead of squeezing every button's own text when there isn't
+   room for all of them (e.g. the connector detail modal's Remove/Re-test/Replace
+   credentials/Close) — .rag-btn below keeps each button's text on one line so a
+   too-narrow flex item wraps as a whole button, never mid-word. */
+.rag-modal-card__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 14px; }
 .rag-modal-card--wide { max-width: 640px; }
+
+/* Postgres connector detail modal — wide enough for two columns: connection
+   details/history/actions on the left, the schema-doc editor (a real textarea, wants
+   room) on the right. Falls back to the plain single-column .rag-modal-card for Redis,
+   which has no schema doc to show. */
+.rag-connector-modal { max-width: 760px; }
+.rag-connector-modal__body { display: flex; gap: 24px; align-items: stretch; }
+.rag-connector-modal__left { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.rag-connector-modal__right { flex: 1 1 0; min-width: 0; border-left: 1px solid var(--border); padding-left: 24px; }
+@media (max-width: 640px) {
+  .rag-connector-modal__body { flex-direction: column; }
+  .rag-connector-modal__right { border-left: none; padding-left: 0; border-top: 1px solid var(--border); padding-top: 14px; }
+}
 
 /* users admin page */
 .rag-users__search { max-width: 240px; }
@@ -642,23 +659,30 @@
 .rag-sources__actions .rag-btn, .rag-sources__actions .rag-btn--ghost { margin-top: 0; }
 .rag-textarea { resize: vertical; font-family: var(--sans); }
 
-.rag-source-list { display: flex; flex-direction: column; gap: 8px; }
-.rag-source-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 12px 14px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+/* Card grid — shared by SourcesPanel and ConnectorsPanel (Sources & Connectors Cards.dc.html):
+   both lists became a grid of self-contained cards instead of full-width rows. */
+.rag-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.rag-card {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  padding: 14px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  transition: border-color 0.15s;
 }
-.rag-source-row--clickable { cursor: pointer; }
-.rag-source-row--clickable:hover { border-color: var(--accent-border); }
-.rag-source-row__main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; flex-wrap: wrap; }
-.rag-source-row__name { font-weight: 600; font-size: 13.5px; }
-.rag-source-row__stat { font-size: 12px; }
-.rag-source-row__added { font-size: 12px; color: var(--ink-faint); flex-shrink: 0; }
+.rag-card--clickable { cursor: pointer; }
+.rag-card--clickable:hover { border-color: var(--accent-border); }
+.rag-card__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rag-card__name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rag-card__subtitle { font-size: 12px; color: var(--ink-dim); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rag-card__ingest { display: flex; align-items: center; gap: 8px; }
+.rag-card__footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+.rag-card__added { font-size: 12px; color: var(--ink-faint); }
+.rag-card__stat { font-size: 12px; color: var(--ink-dim); font-family: var(--mono); }
 
 .rag-status-pill { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; flex-shrink: 0; }
-.rag-status-pill--ready { background: var(--accent2-soft); color: var(--accent2-ink); }
+.rag-status-pill--ready, .rag-status-pill--connected { background: var(--accent2-soft); color: var(--accent2-ink); }
 .rag-status-pill--ingesting { background: var(--panel-2); color: var(--ink-dim); }
-.rag-status-pill--failed { background: var(--warn-soft); color: var(--warn-ink); }
+.rag-status-pill--failed, .rag-status-pill--error { background: var(--warn-soft); color: var(--warn-ink); }
 .rag-status-pill--pending { background: var(--panel-2); color: var(--ink-faint); }
+.rag-status-pill--untested { background: var(--panel-2); color: var(--ink-dim); }
 
 .rag-source-detail__row { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; padding: 7px 0; border-bottom: 1px solid var(--border); }
 .rag-source-detail__row:last-of-type { border-bottom: none; }
@@ -854,6 +878,11 @@
   position: absolute; transform: translate(-50%, -100%); background: var(--panel); border: 1px solid var(--border);
   border-radius: 10px; box-shadow: 0 10px 24px oklch(0% 0 0 / 0.16); padding: 9px 11px; font-size: 11.5px;
   line-height: 1.55; white-space: nowrap; pointer-events: none; z-index: 10;
+  /* A chart with many device lines (one row per series) can grow taller than the
+     chart's own scroll container (.rag-chart__scroll, max-height 280px) and get
+     clipped at the bottom — confirmed live with a 9-series chart. Capping the
+     tooltip's own height and letting IT scroll keeps every row reachable instead. */
+  max-height: 220px; overflow-y: auto;
 }
 .rag-chart-tooltip__title { font-weight: 700; font-size: 11px; margin-bottom: 3px; }
 .rag-chart-tooltip__row { display: flex; align-items: center; gap: 6px; }

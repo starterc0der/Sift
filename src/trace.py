@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from src.connectors.sql_agent import ChartDetectionTrace, SqlAttemptTrace
 from src.generate.provenance import ClaimCitation
 from src.index.schema import CodeChunk
 from src.ingest.repo_loader import SkippedFile
@@ -163,19 +164,35 @@ class LiveDataToolTrace:
 
 
 @dataclass
-class ReportToolTrace:
+class SqlAgentToolTrace:
     """What Pipeline._try_report_answer actually did before generation — the "tool
-    call" in the pipeline breakdown for a historical-report question. `context` is the
-    exact narrated block (per-sub-place, per-metric fetched values or "no report data
-    available") that was prepended to the question and sent to the LLM (see
-    reports.build_report_context)."""
+    call" in the pipeline breakdown for a historical-report question. The SQL agent
+    (see src.connectors.sql_agent.run_sql_agent) is the only report path now — there's
+    no more hardcoded-table fetch to fall back to; a per-org table/column list would
+    just go stale the moment that org's schema changed, whereas this only ever needs
+    schema_doc updated. Reuses sql_agent's own attempt/chart-detection trace shapes
+    directly rather than re-declaring them, since there's nothing internal-only to hide
+    here — what's worth showing the caller already IS the whole SqlAgentTrace.
 
+    `matched_places` is the place/device-doc match (same mechanism _try_live_data_answer
+    uses) fed to the SQL-writing LLM as real device_id/pid context alongside schema_doc
+    — see Pipeline._build_place_context. Empty when no place doc matched; that's a valid
+    case, not a failure (the LLM can still filter by whatever name the question used).
+
+    `attempts` has one entry per generate→validate(→execute) cycle, in order — each shows
+    the exact SQL the LLM wrote, whether it passed validation and why (or why not), and
+    the DB's own error if validation passed but execution still failed; the NEXT attempt's
+    SQL is simply the following entry in this same list, so a failure and what changed on
+    retry are both visible without any extra plumbing. `final_sql` is None when every
+    attempt failed (see `error`)."""
+
+    question: str
     matched_places: list[str]
-    metric: str
-    granularity: str
-    start_date: str
-    end_date: str
-    context: str
+    attempts: list[SqlAttemptTrace]
+    final_sql: str | None
+    table: dict | None  # exactly what was fetched from the DB, so a caller can verify the answer's data independent of the LLM
+    chart_detection: ChartDetectionTrace | None
+    error: str | None
 
 
 @dataclass
@@ -266,10 +283,10 @@ class QueryTrace:
     # chunk-grounded template (which would show zero chunks and be misleading).
     live_data_tool: LiveDataToolTrace | None = None
     # Same idea as live_data_tool above, for a historical-report question instead of a
-    # live Redis read — see Pipeline._try_report_answer / ReportToolTrace. At most one
-    # of live_data_tool/report_tool is ever set (LIVE and REPORT are mutually exclusive
-    # in the router grammar).
-    report_tool: ReportToolTrace | None = None
+    # live Redis read — see Pipeline._try_report_answer / SqlAgentToolTrace. At most one
+    # of live_data_tool/sql_agent_tool is ever set (LIVE and REPORT are mutually
+    # exclusive in the router grammar).
+    sql_agent_tool: SqlAgentToolTrace | None = None
 
 
 @dataclass

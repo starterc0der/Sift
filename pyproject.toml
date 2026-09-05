@@ -22,6 +22,7 @@ dependencies = [
     "psycopg2-binary>=2.9",
     "cryptography>=43.0",
     "pyjwt>=2.9",
+    "sqlglot>=30.18.0",
 ]
 
 [project.optional-dependencies]

@@ -110,15 +110,21 @@ def test_retest_connector_uses_the_stored_decrypted_password() -> None:
     assert len(result["history"]) == 2
 
 
-def test_replace_credentials_keeps_host_and_tests_the_new_password() -> None:
+def _replace_request(**overrides) -> ReplaceCredentialsRequest:
+    fields = dict(host="redis.internal", port=6379, password="hunter2")
+    fields.update(overrides)
+    return ReplaceCredentialsRequest(**fields)
+
+
+def test_replace_credentials_can_keep_the_same_host_and_test_a_new_password() -> None:
     space_id = _make_space()
     with patch("src.api.connector_routes.test_redis", return_value=(True, "Connected.")):
         created = create_connector(space_id, _redis_request())
 
     with patch("src.api.connector_routes.test_redis", return_value=(True, "Connected.")) as mock_test:
-        updated = replace_credentials(created["id"], ReplaceCredentialsRequest(password="new-pass"))
+        updated = replace_credentials(created["id"], _replace_request(password="new-pass"))
 
-    assert mock_test.call_args.args[0] == "redis.internal"  # host unchanged
+    assert mock_test.call_args.args[0] == "redis.internal"
     assert mock_test.call_args.args[2] == "new-pass"
     assert updated["host"] == "redis.internal"
 
@@ -134,13 +140,51 @@ def test_replace_credentials_rejects_a_failing_test_and_keeps_old_password() -> 
 
     with patch("src.api.connector_routes.test_redis", return_value=(False, "bad password")):
         with pytest.raises(HTTPException):
-            replace_credentials(created["id"], ReplaceCredentialsRequest(password="wrong"))
+            replace_credentials(created["id"], _replace_request(password="wrong"))
 
     with connect(settings.db_path) as conn:
         after = conn.execute(
             "SELECT encrypted_password FROM connectors WHERE id=?", (created["id"],)
         ).fetchone()["encrypted_password"]
     assert before == after
+
+
+def test_replace_credentials_can_change_host_port_and_database() -> None:
+    # The whole point: a connector's database is whatever was typed at creation time,
+    # and the generic SQL agent (unlike reports.py's hardcoded path) actually connects
+    # to it — so there has to be a way to point an existing connector at a different
+    # database without deleting and recreating it.
+    space_id = _make_space()
+    request = CreateConnectorRequest(kind="postgres", host="h1", port=5432, database="db_one", password="p", name="DB")
+    with patch("src.api.connector_routes.test_postgres", return_value=(True, "Connected.")):
+        created = create_connector(space_id, request)
+
+    with (
+        patch("src.api.connector_routes.test_postgres", return_value=(True, "Connected.")) as mock_test,
+        patch("src.api.connector_routes.refresh_schema_introspection") as mock_refresh,
+    ):
+        updated = replace_credentials(
+            created["id"], _replace_request(host="h2", port=5433, database="db_two", password="p2")
+        )
+
+    assert mock_test.call_args.kwargs == {}
+    assert mock_test.call_args.args[:3] == ("h2", 5433, "db_two")
+    assert updated["host"] == "h2" and updated["port"] == 5433 and updated["database"] == "db_two"
+    mock_refresh.assert_called_once_with(created["id"])
+
+
+def test_replace_credentials_does_not_reintrospect_a_redis_connector() -> None:
+    space_id = _make_space()
+    with patch("src.api.connector_routes.test_redis", return_value=(True, "Connected.")):
+        created = create_connector(space_id, _redis_request())
+
+    with (
+        patch("src.api.connector_routes.test_redis", return_value=(True, "Connected.")),
+        patch("src.api.connector_routes.refresh_schema_introspection") as mock_refresh,
+    ):
+        replace_credentials(created["id"], _replace_request(password="new-pass"))
+
+    mock_refresh.assert_not_called()
 
 
 def test_delete_connector_removes_it() -> None:

@@ -396,7 +396,13 @@ async def _run_turn(chat_id: str, space_id: str, raw_question: str, user_id: str
     # Loaded before the insert below, so the question being asked right now isn't
     # duplicated into its own history.
     history = await run_in_threadpool(_load_history, chat_id, settings.history_turns)
+    # This is its own LLM call (classify/rewrite, see Pipeline.route_question) that runs
+    # BEFORE the "RETRIEVAL START" log line — confirmed live: it can take several
+    # seconds on its own, and with no logging around it that whole stretch looked like
+    # the question just sat there before retrieval "started". Logging it here closes
+    # that gap instead of leaving it invisible.
     route, route_ms, route_tokens = await run_in_threadpool(pipeline.route_question, raw_question, history)
+    logger.info("  [route] %r classified in %.1fs — mode=%s", raw_question, route_ms / 1000, route.mode)
 
     # A question about the conversation/assistant itself ("what have we talked about",
     # "hi", "what can you do") rather than the document — the route call above already
@@ -441,8 +447,8 @@ async def _run_turn(chat_id: str, space_id: str, raw_question: str, user_id: str
     # since. Skip lookup too, not just the write: an entry cached before this guard
     # existed (or an old build) must not keep getting served. A report question is
     # skipped for the same reason — even a "yesterday" window can touch a still-filling
-    # daily/hourly/5min row (see ReportWindowResolver), so it's simplest to never cache
-    # rather than track whether a given window happens to be fully closed.
+    # row, so it's simplest to never cache rather than track whether a given window
+    # happens to be fully closed.
     if not history and not route.wants_live_data and not route.wants_report:
         cache_started = time.monotonic()
         cached = _cache_lookup(space_id, raw_question)
