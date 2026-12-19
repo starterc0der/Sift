@@ -4,8 +4,15 @@ export function cls(...parts) {
   return parts.filter(Boolean).join(" ");
 }
 
-export const AVATAR_BG = { accent: "var(--accent-soft)", accent2: "var(--accent2-soft)", warn: "var(--warn-soft)", doc: "var(--doc-soft)" };
-export const AVATAR_INK = { accent: "var(--accent-ink)", accent2: "var(--accent2-ink)", warn: "var(--warn-ink)", doc: "var(--doc-ink)" };
+// A space's stored color key → its avatar/pill tint ("accent" is the amber one).
+const AVATAR_BG = { accent: "var(--amber-soft)", accent2: "var(--accent2-soft)", warn: "var(--warn-soft)", doc: "var(--doc-soft)" };
+const AVATAR_INK = { accent: "var(--amber-ink)", accent2: "var(--accent2-ink)", warn: "var(--warn-ink)", doc: "var(--doc-ink)" };
+const AVATAR_BORDER = { accent: "var(--amber-border)", accent2: "var(--accent2-border)", warn: "var(--warn-border)", doc: "var(--doc-border)" };
+
+export function tint(color) {
+  const c = AVATAR_BG[color] ? color : "accent";
+  return { background: AVATAR_BG[c], color: AVATAR_INK[c], borderColor: AVATAR_BORDER[c] };
+}
 
 export function timeAgo(iso) {
   const seconds = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);

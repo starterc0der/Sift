@@ -136,7 +136,8 @@ export function RetrievalStageList({ data, statuses, current, onSelect }) {
   );
 }
 
-export function RetrievalSections({ data, visible }) {
+// showVectors=false hides the embedding previews and vector-space plots (the trace dashboard).
+export function RetrievalSections({ data, visible, showVectors = true }) {
   // Maps each sub-question to a short "Q1"/"Q2" (or "Hop 1"/"Hop 2") label — only
   // non-empty when the question was actually decomposed, so route/hybrid/rerank rows
   // can show which part produced them without repeating the full text on every row.
@@ -231,12 +232,14 @@ export function RetrievalSections({ data, visible }) {
               )}
             </div>
           )}
-          <RagEmbedding embedding={data.query_embedding} label="query vector" />
-          <RagVectorSpace
-            {...pointsForFileSpace(data)}
-            legend={[{ tone: "neutral", label: "file summary" }, { tone: "accent", label: "query" }]}
-            caption="The question lands in the same space as every file summary in the repo."
-          />
+          {showVectors && <RagEmbedding embedding={data.query_embedding} label="query vector" />}
+          {showVectors && (
+            <RagVectorSpace
+              {...pointsForFileSpace(data)}
+              legend={[{ tone: "neutral", label: "file summary" }, { tone: "accent", label: "query" }]}
+              caption="The question lands in the same space as every file summary in the repo."
+            />
+          )}
         </RagSection>
       )}
 
@@ -248,11 +251,13 @@ export function RetrievalSections({ data, visible }) {
           description="Doc-index search over file summaries narrows the whole repo down to a shortlist before any chunk search runs."
           plain="Figure out which files are even worth opening, before reading every single piece of code in the repo."
         >
-          <RagVectorSpace
-            {...pointsForRoute(data)}
-            legend={[{ tone: "accent2", label: "routed file" }, { tone: "dim", label: "not routed" }]}
-            caption="The closest file summaries are shortlisted — chunk search will only run inside them."
-          />
+          {showVectors && (
+            <RagVectorSpace
+              {...pointsForRoute(data)}
+              legend={[{ tone: "accent2", label: "routed file" }, { tone: "dim", label: "not routed" }]}
+              caption="The closest file summaries are shortlisted — chunk search will only run inside them."
+            />
+          )}
           <ul className="rag-ranked">
             {data.routed_files.map((f, i) => (
               <li key={f.file_path}>
@@ -278,11 +283,13 @@ export function RetrievalSections({ data, visible }) {
           description="Dense cosine + BM25, fused 4:1, scoped to the routed files above."
           plain="Find the closest-meaning pieces (via the number-lists) and also the pieces sharing exact keywords — then blend both rankings together."
         >
-          <RagVectorSpace
-            {...pointsForHybrid(data)}
-            legend={[{ tone: "accent", label: "candidate chunk" }, { tone: "dim", label: "other chunk" }]}
-            caption="Line opacity tracks the fused dense+BM25 score — not just raw distance."
-          />
+          {showVectors && (
+            <RagVectorSpace
+              {...pointsForHybrid(data)}
+              legend={[{ tone: "accent", label: "candidate chunk" }, { tone: "dim", label: "other chunk" }]}
+              caption="Line opacity tracks the fused dense+BM25 score — not just raw distance."
+            />
+          )}
           {data.candidates.map((c) => (
             <RagChunkCard
               key={c.chunk.id}
@@ -312,11 +319,13 @@ export function RetrievalSections({ data, visible }) {
           description="Joint (question, chunk) attention re-scores and re-orders the candidates above."
           plain="Take a second, closer look at the top matches — reading the question and each piece together, side by side, instead of comparing number-lists from a distance."
         >
-          <RagVectorSpace
-            {...pointsForRerank(data)}
-            legend={[{ tone: "accent2", label: "reranked · size = score" }, { tone: "dim", label: "not selected" }]}
-            caption="Cross-encoder reordering doesn't always match raw distance — joint attention can promote a chunk the embedding space placed further away."
-          />
+          {showVectors && (
+            <RagVectorSpace
+              {...pointsForRerank(data)}
+              legend={[{ tone: "accent2", label: "reranked · size = score" }, { tone: "dim", label: "not selected" }]}
+              caption="Cross-encoder reordering doesn't always match raw distance — joint attention can promote a chunk the embedding space placed further away."
+            />
+          )}
           {data.reranked.length === 0 ? (
             <RagEmptyStage title={`No answer found among ${data.candidates.length} candidates`}>
               <p>
@@ -373,15 +382,17 @@ export function RetrievalSections({ data, visible }) {
           description="The LLM picks question-relevant line numbers per chunk; everything outside that window is dropped before the prompt is built."
           plain="Trim each match down to just the lines that actually answer the question — no need to read a whole function to use three lines of it."
         >
-          <RagVectorSpace
-            {...pointsForCompress(data)}
-            legend={[
-              { tone: "accent2", label: "kept" },
-              { tone: "warn", label: "dropped" },
-              { tone: "dim", label: "not selected" },
-            ]}
-            caption="Only the kept chunks below continue on to the final prompt."
-          />
+          {showVectors && (
+            <RagVectorSpace
+              {...pointsForCompress(data)}
+              legend={[
+                { tone: "accent2", label: "kept" },
+                { tone: "warn", label: "dropped" },
+                { tone: "dim", label: "not selected" },
+              ]}
+              caption="Only the kept chunks below continue on to the final prompt."
+            />
+          )}
           {data.final_chunks.length === 0 && (
             <RagEmptyStage title="Nothing reached compression">
               <p>

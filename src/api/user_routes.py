@@ -217,3 +217,18 @@ def user_insights(
         "range_min_date": range_min_date,
         "range_max_date": range_max_date,
     }
+
+
+@router.get("/trace-sessions")
+def trace_sessions() -> dict[str, object]:
+    """Every chat across all spaces, newest first, for the trace dashboard (admin only).
+    The questions and per-message traces come from /chats/{id}/messages and /messages/{id}/trace."""
+    with connect(settings.db_path) as conn:
+        rows = conn.execute(
+            "SELECT c.id, c.title, c.created_at, c.updated_at, s.id AS space_id, s.name AS space_name, "
+            "SUM(m.role = 'user') AS questions, GROUP_CONCAT(DISTINCT u.name) AS users "
+            "FROM chats c JOIN spaces s ON s.id = c.space_id "
+            "LEFT JOIN messages m ON m.chat_id = c.id LEFT JOIN users u ON u.id = m.user_id "
+            "GROUP BY c.id ORDER BY c.updated_at DESC"
+        ).fetchall()
+    return {"sessions": [dict(r) | {"questions": r["questions"] or 0} for r in rows]}

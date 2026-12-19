@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
-import { me } from "./api.js";
+import { listSpaces, logout, me } from "./api.js";
+import { AppShell } from "./components/Ui.jsx";
+import { InsightsPage } from "./views/InsightsView.jsx";
 import { LoginView } from "./views/LoginView.jsx";
 import { SpaceView } from "./views/SpaceView.jsx";
 import { SpacesView } from "./views/SpacesView.jsx";
+import { TraceView } from "./views/TraceView.jsx";
 import { UserInsightsView } from "./views/UserInsightsView.jsx";
 import { UsersView } from "./views/UsersView.jsx";
 import "./App.css";
@@ -11,8 +14,8 @@ import "./App.css";
 // shareable URL or browser back-button support at this scale.
 export default function App() {
   const [currentUser, setCurrentUser] = useState(undefined); // undefined = still checking
-  const [screen, setScreen] = useState("spaces"); // "spaces" | "space" | "users" | "user-detail"
-  const [spaceId, setSpaceId] = useState(null);
+  const [screen, setScreen] = useState("spaces"); // nav key, or "user-detail"
+  const [spaceId, setSpaceId] = useState(null); // the space Workspace/Insights show
   const [userDetailId, setUserDetailId] = useState(null);
 
   useEffect(() => {
@@ -24,37 +27,39 @@ export default function App() {
   if (currentUser === undefined) return null; // avoid a login-screen flash while checking
   if (currentUser === null) return <LoginView onAuthed={setCurrentUser} />;
 
+  function navigate(key) {
+    // Workspace/Insights are about one space: the last one opened, else the first one.
+    if ((key === "workspace" || key === "insights") && !spaceId) {
+      listSpaces().then(({ spaces }) => {
+        if (!spaces.length) return setScreen("spaces");
+        setSpaceId(spaces[0].id);
+        setScreen(key);
+      });
+      return;
+    }
+    setScreen(key);
+  }
+
   function openSpace(id) {
     setSpaceId(id);
-    setScreen("space");
+    setScreen("workspace");
   }
 
-  function openUsers() {
-    setScreen("users");
-  }
+  const nav = screen === "user-detail" ? "users" : screen;
+  let page;
+  if (screen === "workspace") page = <SpaceView spaceId={spaceId} currentUser={currentUser} onOpenInsights={() => setScreen("insights")} />;
+  else if (screen === "insights") page = <InsightsPage spaceId={spaceId} onOpenTraces={() => setScreen("traces")} />;
+  else if (screen === "traces") page = <TraceView />;
+  else if (screen === "users") page = <UsersView currentUser={currentUser} onOpenUser={(id) => { setUserDetailId(id); setScreen("user-detail"); }} />;
+  else if (screen === "user-detail") page = <UserInsightsView userId={userDetailId} onBack={() => setScreen("users")} />;
+  else page = <SpacesView currentUser={currentUser} onOpen={openSpace} />;
 
-  function openUserDetail(id) {
-    setUserDetailId(id);
-    setScreen("user-detail");
-  }
-
-  if (screen === "space") {
-    return <SpaceView spaceId={spaceId} currentUser={currentUser} onBack={() => setScreen("spaces")} />;
-  }
-  if (screen === "users") {
-    return (
-      <UsersView
-        currentUser={currentUser}
-        onBack={() => setScreen("spaces")}
-        onOpenUser={openUserDetail}
-        onLoggedOut={() => setCurrentUser(null)}
-      />
-    );
-  }
-  if (screen === "user-detail") {
-    return <UserInsightsView userId={userDetailId} onBack={() => setScreen("users")} />;
-  }
   return (
-    <SpacesView currentUser={currentUser} onOpen={openSpace} onOpenUsers={openUsers} onLoggedOut={() => setCurrentUser(null)} />
+    <AppShell
+      current={nav} user={currentUser} onNavigate={navigate}
+      onLogout={() => logout().finally(() => setCurrentUser(null))}
+    >
+      {page}
+    </AppShell>
   );
 }

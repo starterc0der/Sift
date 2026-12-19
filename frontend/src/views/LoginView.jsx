@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { login, signup } from "../api.js";
+import { BrandMark, Icon } from "../components/Ui.jsx";
 
 const FEATURES = [
   { num: "01", title: "Any source, plain English", desc: "Repos, PDFs, docs, or pasted text — ask like you would a teammate." },
@@ -38,7 +39,7 @@ export function LoginView({ onAuthed }) {
         <span className="rag-landing__ring" />
 
         <div className="rag-landing__brand">
-          <span className="rag-spaces__brand-mark">S</span>
+          <BrandMark size={44} />
           <div>
             <div className="rag-landing__title">Sift</div>
             <div className="rag-landing__tagline">Q&amp;A over your knowledge</div>
@@ -121,8 +122,9 @@ export function LoginView({ onAuthed }) {
             </button>
           </div>
 
-          <button type="submit" className="rag-btn rag-landing-card__submit" disabled={busy}>
+          <button type="submit" className="rag-pill-btn rag-pill-btn--lg rag-pill-btn--send rag-landing-card__submit" disabled={busy}>
             {busy ? "Please wait…" : isSignup ? "Create account" : "Log in"}
+            {!busy && <Icon name="arrowRight" size={16} stroke={2} />}
           </button>
         </form>
       </div>

@@ -107,6 +107,7 @@ export const deleteChat = (id) => del(`/chats/${id}`);
 export const listMessages = (chatId) => request(`/chats/${chatId}/messages`);
 export const messageTrace = (id) => request(`/messages/${id}/trace`);
 export const messageVectors = (id) => request(`/messages/${id}/vectors`);
+export const traceSessions = () => request("/trace-sessions");
 
 // -------------------------------------------------------------- connectors
 

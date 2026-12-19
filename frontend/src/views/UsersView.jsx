@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { assignSpace, listSpaces, listUsers, logout, unassignSpace, updateUserRole } from "../api.js";
-import { AVATAR_BG, AVATAR_INK, timeAgo } from "../components/RagAtoms.jsx";
+import { assignSpace, listSpaces, listUsers, unassignSpace, updateUserRole } from "../api.js";
+import { cls, timeAgo, tint } from "../components/RagAtoms.jsx";
+import { Icon, PageHead, Segmented } from "../components/Ui.jsx";
+import { KpiCard } from "./InsightsView.jsx";
 
 function RoleModal({ user, currentUser, onClose, onChanged }) {
   const [role, setRole] = useState(user.role);
@@ -31,8 +33,8 @@ function RoleModal({ user, currentUser, onClose, onChanged }) {
           <p className="rag-error">You're changing your own role — you'll lose admin access immediately.</p>
         )}
         <div className="rag-modal-card__actions">
-          <button type="button" className="rag-btn rag-btn--ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="rag-btn" disabled={busy || role === user.role}>
+          <button type="button" className="rag-pill-btn rag-pill-btn--ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="rag-pill-btn" disabled={busy || role === user.role}>
             {busy ? "Saving…" : "Save"}
           </button>
         </div>
@@ -74,8 +76,8 @@ function AssignSpaceModal({ user, allSpaces, onClose, onChanged }) {
           </>
         )}
         <div className="rag-modal-card__actions">
-          <button type="button" className="rag-btn rag-btn--ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="rag-btn" disabled={busy || available.length === 0}>
+          <button type="button" className="rag-pill-btn rag-pill-btn--ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="rag-pill-btn" disabled={busy || available.length === 0}>
             {busy ? "Assigning…" : "Assign"}
           </button>
         </div>
@@ -85,9 +87,9 @@ function AssignSpaceModal({ user, allSpaces, onClose, onChanged }) {
 }
 
 const FILTERS = [
-  { key: "all", label: "All" },
-  { key: "admin", label: "Admins" },
-  { key: "user", label: "Members" },
+  { value: "all", label: "All" },
+  { value: "admin", label: "Admins" },
+  { value: "user", label: "Members" },
 ];
 
 function UserRow({ user, currentUser, allSpaces, onOpenUser, onChanged }) {
@@ -103,7 +105,7 @@ function UserRow({ user, currentUser, allSpaces, onOpenUser, onChanged }) {
   return (
     <div className="rag-users-table__row" onClick={() => onOpenUser(user.id)}>
       <div className="rag-users-table__name">
-        <span className="rag-avatar" style={{ background: AVATAR_BG.accent, color: AVATAR_INK.accent }}>
+        <span className="rag-space-card__avatar rag-space-card__avatar--sm" style={tint("accent")}>
           {user.name.trim().charAt(0).toUpperCase() || "?"}
         </span>
         <span className="rag-users-table__name-body">
@@ -113,7 +115,7 @@ function UserRow({ user, currentUser, allSpaces, onOpenUser, onChanged }) {
       </div>
       <button
         type="button"
-        className={`rag-users-table__role${user.role === "admin" ? " rag-users-table__role--admin" : ""}`}
+        className={cls("rag-users-table__role", user.role === "admin" && "rag-users-table__role--admin")} data-tip="Change role"
         onClick={(e) => { e.stopPropagation(); setRoleModal(true); }}
       >
         {user.role}
@@ -122,14 +124,14 @@ function UserRow({ user, currentUser, allSpaces, onOpenUser, onChanged }) {
         {user.spaces.map((s) => (
           <span key={s.id} className="rag-users__space-chip">
             {s.name}
-            <button type="button" className="rag-users__space-chip-x" onClick={(e) => removeSpace(e, s.id)}>×</button>
+            <button type="button" className="rag-users__space-chip-x" aria-label={`Remove ${s.name}`} onClick={(e) => removeSpace(e, s.id)}><Icon name="x" size={12} stroke={2.4} /></button>
           </span>
         ))}
-        <button type="button" className="rag-users__assign-btn" onClick={() => setAssignModal(true)}>+ Add</button>
+        <button type="button" className="rag-users__assign-btn" onClick={() => setAssignModal(true)}><Icon name="plus" size={12} stroke={2.4} />Add</button>
       </div>
       <span className="rag-mono rag-dim">{new Date(user.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</span>
       <span className="rag-mono rag-dim">{user.last_active ? timeAgo(user.last_active) : "—"}</span>
-      <span className="rag-dim">›</span>
+      <Icon name="chevronRight" size={15} className="rag-row-chev" />
 
       {roleModal && (
         <RoleModal
@@ -147,7 +149,7 @@ function UserRow({ user, currentUser, allSpaces, onOpenUser, onChanged }) {
   );
 }
 
-export function UsersView({ currentUser, onBack, onOpenUser, onLoggedOut }) {
+export function UsersView({ currentUser, onOpenUser }) {
   const [users, setUsers] = useState(null);
   const [allSpaces, setAllSpaces] = useState([]);
   const [search, setSearch] = useState("");
@@ -174,114 +176,47 @@ export function UsersView({ currentUser, onBack, onOpenUser, onLoggedOut }) {
   const spacesInUse = users ? new Set(users.flatMap((u) => u.spaces.map((s) => s.id))).size : 0;
 
   return (
-    <div className="rag-spaces-shell">
-      <aside className="rag-spaces__sidebar">
-        <button className="rag-space-sidebar__back" onClick={onBack}>
-          <span className="rag-space-sidebar__back-icon">←</span>Back to spaces
-        </button>
-        <div className="rag-spaces__brand">
-          <span className="rag-spaces__brand-mark">S</span>
-          <div><h1>Users</h1><p>Roles &amp; space access</p></div>
-        </div>
-        <div>
-          <div className="rag-spaces__nav-label">Workspace</div>
-          <div className="rag-spaces__nav-list">
-            <button className="rag-spaces__nav-item" onClick={onBack}>
-              <span className="rag-spaces__nav-dot" />
-              All spaces
-            </button>
-            <button className="rag-spaces__nav-item rag-spaces__nav-item--active">
-              <span className="rag-spaces__nav-dot" />
-              Users
-            </button>
-          </div>
-        </div>
-        <div className="rag-spaces__directory">
-          <div className="rag-spaces__nav-label">Directory</div>
-          <div className="rag-user-sidebar__row"><span>Total users</span><span className="rag-mono">{total}</span></div>
-          <div className="rag-user-sidebar__row"><span>Admins</span><span className="rag-mono">{admins}</span></div>
-        </div>
-        <div className="rag-spaces__footer">
-          <div className="rag-spaces__footer-identity">
-            <span className="rag-spaces__footer-avatar">{currentUser?.name?.trim().charAt(0).toUpperCase() || "?"}</span>
-            <span className="rag-spaces__footer-name">{currentUser?.name}</span>
-          </div>
-          <button className="rag-spaces__logout-btn" onClick={() => logout().finally(onLoggedOut)}>
-            Log out
-          </button>
-        </div>
-      </aside>
+    <div className="rag-page">
+      <PageHead title="Users" sub="Manage roles and which spaces each person can access.">
+        <label className="rag-search">
+          <Icon name="search" size={15} />
+          <input placeholder="Search users…" aria-label="Search users" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </label>
+        <Segmented label="Role filter" options={FILTERS} value={roleFilter} onChange={setRoleFilter} />
+      </PageHead>
 
-      <div className="rag-spaces__main">
-        <div className="rag-spaces__container">
-          <div className="rag-spaces__header">
-            <div>
-              <h1>Users</h1>
-              <p>Manage roles and which spaces each person can access.</p>
+      {error ? (
+        <p className="rag-error">Could not reach the backend: {error}</p>
+      ) : users === null ? (
+        <p className="rag-hint rag-loading">Loading users…</p>
+      ) : (
+        <>
+          <section className="rag-stat-grid rag-stat-grid--4 rag-stagger">
+            <KpiCard tone="dark" label="Total users" value={String(total)} series={[]} />
+            <KpiCard label="Admins" value={String(admins)} series={[]} />
+            <KpiCard tone="grey" label="Members" value={String(total - admins)} series={[]} />
+            <KpiCard tone="grey2" label="Spaces in use" value={`${spacesInUse}/${allSpaces.length}`} series={[]} />
+          </section>
+
+          <div className="rag-card rag-users-table">
+            <div className="rag-users-table__head">
+              <span>Name</span><span>Role</span><span>Spaces</span><span>Joined</span><span>Last active</span><span />
             </div>
-            <div className="rag-users-toolbar">
-              <input
-                className="rag-input rag-users__search" placeholder="Search users…"
-                value={search} onChange={(e) => setSearch(e.target.value)}
-              />
-              <div className="rag-range-toggle">
-                {FILTERS.map((f) => (
-                  <button
-                    key={f.key}
-                    className={`rag-range-toggle__btn${roleFilter === f.key ? " rag-range-toggle__btn--active" : ""}`}
-                    onClick={() => setRoleFilter(f.key)}
-                  >
-                    {f.label}
-                  </button>
+            {filtered.length === 0 ? (
+              <p className="rag-hint" style={{ padding: 32, textAlign: "center" }}>No users match your search.</p>
+            ) : (
+              <div className="rag-stagger">
+                {filtered.map((u) => (
+                  <UserRow
+                    key={u.id} user={u} currentUser={currentUser} allSpaces={allSpaces}
+                    onOpenUser={onOpenUser} onChanged={refresh}
+                  />
                 ))}
               </div>
-            </div>
+            )}
           </div>
-
-          {error ? (
-            <p className="rag-error">Could not reach the backend: {error}</p>
-          ) : users === null ? (
-            <p className="rag-hint">Loading…</p>
-          ) : (
-            <>
-              <div className="rag-insight-cards">
-                <div className="rag-insight-card">
-                  <span className="rag-insight-card__label">Total users</span>
-                  <span className="rag-insight-card__value">{total}</span>
-                </div>
-                <div className="rag-insight-card">
-                  <span className="rag-insight-card__label">Admins</span>
-                  <span className="rag-insight-card__value" style={{ color: "var(--accent-ink)" }}>{admins}</span>
-                </div>
-                <div className="rag-insight-card">
-                  <span className="rag-insight-card__label">Members</span>
-                  <span className="rag-insight-card__value">{total - admins}</span>
-                </div>
-                <div className="rag-insight-card">
-                  <span className="rag-insight-card__label">Spaces in use</span>
-                  <span className="rag-insight-card__value">{spacesInUse}/{allSpaces.length}</span>
-                </div>
-              </div>
-
-              <div className="rag-users-table">
-                <div className="rag-users-table__head">
-                  <span>Name</span><span>Role</span><span>Spaces</span><span>Joined</span><span>Last active</span><span />
-                </div>
-                {filtered.length === 0 ? (
-                  <p className="rag-hint" style={{ padding: 32, textAlign: "center" }}>No users match your search.</p>
-                ) : (
-                  filtered.map((u) => (
-                    <UserRow
-                      key={u.id} user={u} currentUser={currentUser} allSpaces={allSpaces}
-                      onOpenUser={onOpenUser} onChanged={refresh}
-                    />
-                  ))
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }

@@ -3,8 +3,11 @@ from __future__ import annotations
 import json
 import logging
 import random
+import sys
 import threading
+import time
 from collections.abc import Iterator
+from contextvars import ContextVar
 
 import requests
 
@@ -13,6 +16,23 @@ from src.cancellation import check, interruptible_sleep
 logger = logging.getLogger(__name__)
 
 MAX_TOKENS = 8192
+
+# Every LLM call of the current chat turn, for the trace dashboard. A ContextVar holding one
+# list: run_in_threadpool and Pipeline's copy_context() threads all see the same list object.
+_recorded_calls: ContextVar[list | None] = ContextVar("recorded_llm_calls", default=None)
+
+
+def record_llm_calls() -> list[dict]:
+    """Start recording this turn's LLM calls; returns the list each call is appended to."""
+    calls: list[dict] = []
+    _recorded_calls.set(calls)
+    return calls
+
+
+def _caller_name(depth: int) -> str:
+    """Which pipeline step made the call, e.g. 'generate.rewriter.QueryRewriter.rewrite'."""
+    frame = sys._getframe(depth)
+    return f"{frame.f_globals.get('__name__', '?').removeprefix('src.')}.{frame.f_code.co_qualname}"
 
 
 class LLMClient:
@@ -52,14 +72,19 @@ class LLMClient:
     def complete(
         self, prompt: str, system: str | None = None, history: list[tuple[str, str]] | None = None
     ) -> str:
-        payload = {
-            "model": self.model, "messages": self._build_messages(prompt, system, history),
-            "max_tokens": MAX_TOKENS,
-        }
-        response = self._post_with_retry(payload)
-        body = response.json()
-        self.last_usage = body.get("usage")
-        return self._extract_text(body)
+        messages = self._build_messages(prompt, system, history)
+        step, started, text, error = _caller_name(2), time.monotonic(), "", ""
+        try:
+            response = self._post_with_retry({"model": self.model, "messages": messages, "max_tokens": MAX_TOKENS})
+            body = response.json()
+            self.last_usage = body.get("usage")
+            text = self._extract_text(body)
+            return text
+        except Exception as exc:
+            error = str(exc)
+            raise
+        finally:
+            self._record(step, messages, text, error, started)
 
     def stream(
         self, prompt: str, system: str | None = None, history: list[tuple[str, str]] | None = None
@@ -70,13 +95,32 @@ class LLMClient:
         raises immediately rather than retrying, since a partial generation can't be
         cleanly resumed without risking duplicated or garbled text."""
         self.last_usage = None
+        messages = self._build_messages(prompt, system, history)
         payload = {
-            "model": self.model, "messages": self._build_messages(prompt, system, history),
+            "model": self.model, "messages": messages,
             "max_tokens": MAX_TOKENS, "stream": True,
             "stream_options": {"include_usage": True},
         }
-        response = self._post_with_retry(payload)
-        yield from self._iter_deltas(response)
+        step, started, parts, error = _caller_name(2), time.monotonic(), [], ""
+        try:
+            response = self._post_with_retry(payload)
+            for delta in self._iter_deltas(response):
+                parts.append(delta)
+                yield delta
+        except Exception as exc:
+            error = str(exc)
+            raise
+        finally:
+            self._record(step, messages, "".join(parts), error, started)
+
+    def _record(self, step: str, messages: list[dict], reply: str, error: str, started: float) -> None:
+        calls = _recorded_calls.get()
+        if calls is not None:
+            calls.append({
+                "step": step, "model": self.model, "messages": messages, "reply": reply,
+                "error": error, "ms": round((time.monotonic() - started) * 1000, 1),
+                "usage": None if error else self.last_usage,
+            })
 
     def _build_messages(
         self, prompt: str, system: str | None, history: list[tuple[str, str]] | None

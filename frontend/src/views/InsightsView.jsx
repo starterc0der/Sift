@@ -1,27 +1,35 @@
 import { useEffect, useId, useState } from "react";
-import { chatInsights, chunkInsights, messageTrace, messageVectors, spaceInsights } from "../api.js";
+import { chatInsights, chunkInsights, getSpace, messageTrace, messageVectors, spaceInsights } from "../api.js";
 import { cls } from "../components/RagAtoms.jsx";
 import { ConnectorsPanel } from "../components/ConnectorsPanel.jsx";
 import { PipelineOverlay } from "../components/PipelineOverlay.jsx";
+import { CountUp, HalfDonut, Icon, PageHead, Segmented } from "../components/Ui.jsx";
+import { Rings } from "./SpacesView.jsx";
 
 // "partial": a decomposed question where some (not all) sub-questions found no
-// evidence — a real answer was generated, but not a full success, so it gets its own
-// color rather than being folded into "Answered". See Pipeline._retrieve.
-const GATE_LABEL = { answered: "Answered", "no-match": "No match", "wide-fallback": "Wide fallback", partial: "Partial" };
-const GATE_TONE = { answered: "accent2", "no-match": "warn", "wide-fallback": "accent", partial: "doc" };
+// evidence — a real answer was generated, but not a full success. See Pipeline._retrieve.
+const GATE_KEYS = ["answered", "partial", "wide-fallback", "no-match"];
+const GATE_LABEL = { answered: "Answered", partial: "Partial", "wide-fallback": "Wide fallback", "no-match": "No match" };
+const GATE_TONE = { answered: "accent2", partial: "doc", "wide-fallback": "neutral", "no-match": "warn" };
+const GATE_FILL = { answered: "#141414", partial: "#77766F", "wide-fallback": "#C2C1BB", "no-match": "url(#ragHatchGate)" };
 const STAGE_LABEL = {
   cache: "Cache check", decompose: "Decomposition", embed: "Embed", route: "Route",
-  hybrid: "Hybrid search", rerank: "Rerank", sufficiency_check: "Sufficiency check", gate: "Gate",
+  hybrid: "Hybrid search", rerank: "Rerank", sufficiency_check: "Sufficiency", gate: "Gate",
   retry: "Retry", compress: "Compression", generate: "Generation",
 };
+const HEAT = ["#E3E2DD", "#C6C5BF", "#98978F", "#5E5D58", "#141414"];
 
-function fmtMs(ms) {
+export function fmtMs(ms) {
   if (ms == null) return "—";
-  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
 }
 
 export function fmtPct(x) {
   return `${Math.round((x || 0) * 100)}%`;
+}
+
+export function fmtK(n) {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n));
 }
 
 export function fmtDateShort(iso) {
@@ -32,47 +40,32 @@ function avg(vals) {
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
 }
 
-// First-half vs second-half average, as a fraction change — same "which way is this
-// trending" signal used for every KPI/gauge delta arrow on this page. Null means "no
-// baseline to compare against" (first half averaged exactly 0, e.g. a quiet space with
-// no questions yet) rather than a fake four-digit percentage — going from 0 to anything
-// isn't expressible as a % change.
+function halves(vals) {
+  const half = Math.floor(vals.length / 2) || 1;
+  return [avg(vals.slice(0, half)), avg(vals.slice(-half))];
+}
+
+// First-half vs second-half average as a fraction change — the "which way is this
+// trending" signal on every KPI. Null = no baseline (first half averaged 0), shown as
+// "new" rather than a fake four-digit percentage.
 function trendDelta(vals) {
   if (vals.length < 2) return null;
-  const half = Math.floor(vals.length / 2) || 1;
-  const first = avg(vals.slice(0, half));
-  const second = avg(vals.slice(-half));
+  const [first, second] = halves(vals);
   if (first === 0) return second === 0 ? 0 : null;
   return (second - first) / Math.abs(first);
 }
 
-function sparkPaths(vals, w, h, pad) {
-  const series = vals.length >= 2 ? vals : [vals[0] ?? 0, vals[0] ?? 0];
-  const max = Math.max(...series), min = Math.min(...series);
-  const range = Math.max(max - min, 0.0001);
-  const n = series.length;
-  const xs = series.map((_, i) => pad + (i / (n - 1)) * (w - 2 * pad));
-  const ys = series.map((v) => h - pad - ((v - min) / range) * (h - 2 * pad));
-  const line = xs.map((x, i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${ys[i].toFixed(1)}`).join(" ");
-  const area = `${line} L${xs[n - 1].toFixed(1)},${(h - pad).toFixed(1)} L${xs[0].toFixed(1)},${(h - pad).toFixed(1)} Z`;
-  return { line, area };
-}
-
-function DeltaBadge({ delta }) {
+function DeltaBadge({ delta, goodWhenUp = true }) {
   if (delta == null) return <span className="rag-delta rag-delta--flat">new</span>;
-  const pct = Math.round(Math.abs(delta) * 100);
   const up = delta >= 0;
+  const good = Math.abs(delta) < 0.005 ? null : up === goodWhenUp;
   return (
-    <span className={cls("rag-delta", up ? "rag-delta--up" : "rag-delta--down")}>
-      {up ? "▲" : "▼"} {pct}%
+    <span className={cls("rag-delta", good === true && "rag-delta--good", good === false && "rag-delta--bad")}>
+      {up ? "▲" : "▼"} {Math.round(Math.abs(delta) * 100)}%
     </span>
   );
 }
 
-// Floating info box for chart hover state. Positioned by percentage within a
-// `position: relative` wrapper — since the SVGs it floats over use
-// preserveAspectRatio="none", a viewBox coordinate maps to that same percentage of the
-// rendered width/height, so no pixel measurement of the actual DOM is needed.
 function ChartTooltip({ leftPct, topPct, children }) {
   return (
     <div className="rag-chart-tooltip" style={{ left: `${leftPct}%`, top: `${topPct}%` }}>
@@ -81,86 +74,561 @@ function ChartTooltip({ leftPct, topPct, children }) {
   );
 }
 
-// KPI card with a trend sparkline — null days (no questions asked) are dropped before
-// computing the spark/delta so a sparse history doesn't read as "trending toward zero".
-export function KpiCard({ label, value, series, color }) {
+// tone: dark | light | grey | grey2. Null days (no questions) are dropped before the
+// bars/delta so a sparse history doesn't read as "trending toward zero".
+export function KpiCard({ tone = "light", label, value, series, deltaNote, goodWhenUp, linkLabel, onLink }) {
   const vals = series.filter((v) => v != null);
-  const delta = trendDelta(vals);
-  const { line, area } = sparkPaths(vals, 120, 34, 4);
+  const bars = vals.slice(-12);
+  const max = Math.max(...bars, 0) || 1;
   return (
-    <div className="rag-kpi-card">
-      <span className="rag-kpi-card__label">{label}</span>
-      <span className="rag-kpi-card__value">{value}</span>
-      <div className="rag-kpi-card__foot">
-        <svg viewBox="0 0 120 34" className="rag-kpi-card__spark">
-          <path d={area} fill={color} opacity="0.14" />
-          <path d={line} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <DeltaBadge delta={delta} />
-      </div>
-    </div>
-  );
-}
-
-// A "current level" companion to the KPI trend cards — a big percentage, a thin progress
-// bar, and a row of mini trend bars so the day-to-day shape is visible at a glance.
-// byDay carries the real dates alongside the values (not just a bare number array) so
-// the per-bar hover tooltip can say *which* day, not just "0.62".
-export function GaugeCard({ label, valuePct, byDay, field, color, softColor, note, noDataLabel }) {
-  const [hoverIdx, setHoverIdx] = useState(null);
-  const series = byDay.map((d) => d[field]);
-  const vals = series.filter((v) => v != null);
-  const delta = trendDelta(vals);
-  const hovered = hoverIdx != null ? byDay[hoverIdx] : null;
-
-  return (
-    <div className="rag-gauge-card">
-      <span className="rag-gauge-card__label">{label}</span>
-      <div className="rag-gauge-card__top">
-        <span className="rag-gauge-card__value">{fmtPct(valuePct)}</span>
-        <DeltaBadge delta={delta} />
-      </div>
-      <div className="rag-gauge-card__bar">
-        <div className="rag-gauge-card__bar-fill" style={{ width: `${Math.round((valuePct || 0) * 100)}%`, background: color }} />
-      </div>
-      <div className="rag-chart-hover-wrap">
-        <div className="rag-gauge-card__trend">
-          {byDay.map((d, i) => {
-            const v = d[field];
-            return (
-              <span
-                key={d.date}
-                className="rag-gauge-card__trend-bar"
-                style={{
-                  height: `${Math.max(2, Math.round((v || 0) * 100))}%`,
-                  background: v == null ? "var(--panel-2)" : softColor,
-                  outline: hoverIdx === i ? `1px solid ${color}` : "none",
-                }}
-                onMouseEnter={() => setHoverIdx(i)}
-                onMouseLeave={() => setHoverIdx((h) => (h === i ? null : h))}
-              />
-            );
-          })}
+    <article className={cls("rag-stat-card", `rag-stat-card--${tone}`)}>
+      <div className="rag-stat-card__label">{label}</div>
+      <div className="rag-stat-card__mid">
+        <div>
+          <div className="rag-stat-card__value"><CountUp value={value} /></div>
+          {series.length > 0 && (
+            <div className="rag-stat-card__sub">
+              <DeltaBadge delta={trendDelta(vals)} goodWhenUp={goodWhenUp} />
+              <span>{deltaNote}</span>
+            </div>
+          )}
         </div>
-        {hovered && (
-          <ChartTooltip leftPct={((hoverIdx + 0.5) / byDay.length) * 100} topPct={0}>
-            <div className="rag-chart-tooltip__title">{fmtDateShort(hovered.date)}</div>
-            {hovered[field] != null
-              ? <div className="rag-chart-tooltip__row"><span className="rag-chart-tooltip__dot" style={{ background: color }} />{fmtPct(hovered[field])}</div>
-              : <div className="rag-dim">{noDataLabel}</div>}
-          </ChartTooltip>
-        )}
+        <span className="rag-minibars rag-minibars--thin" aria-hidden="true">
+          {bars.map((v, i) => (
+            <span
+              key={i} className="rag-grow-y"
+              style={{ height: `${Math.max(8, (v / max) * 100)}%`, animationDelay: `${i * 0.04}s`, opacity: i === bars.length - 1 ? 1 : 0.55 }}
+            />
+          ))}
+        </span>
       </div>
-      <span className="rag-gauge-card__note">{note}</span>
+      {linkLabel && (
+        <div className="rag-stat-card__foot">
+          <button type="button" className="rag-underline-link" onClick={onLink}>{linkLabel}</button>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function SectionHead({ title, sub, children }) {
+  return (
+    <div className="rag-section-head">
+      <div>
+        <div className="rag-section-head__title">{title}</div>
+        {sub && <div className="rag-section-head__sub">{sub}</div>}
+      </div>
+      {children}
     </div>
   );
 }
 
-// Manages which of the two dashboard levels is showing (space overview or one chat's
-// question list) plus the question-detail overlay, which reuses the existing
-// PipelineOverlay unchanged — same merge-cache-fields-onto-the-trace pattern the chat
-// panel used to do before that view moved here.
-export function useInsightsController(spaceId, enabled = true) {
+// 51 tick marks around a 200° arc; ticks up to the score light up in sequence.
+function ScoreGauge({ score }) {
+  const N = 50, CX = 220, CY = 200, R0 = 150, R1 = 164;
+  const lit = score == null ? -1 : Math.round((score / 100) * N);
+  return (
+    <svg viewBox="0 0 440 250" role="img" aria-label={`Score ${score ?? "unknown"} of 100`} className="rag-gauge">
+      {Array.from({ length: N + 1 }, (_, i) => {
+        const a = ((190 - (i * 200) / N) * Math.PI) / 180;
+        const long = i % 10 === 0;
+        const r1 = long ? R1 + 10 : R1;
+        return (
+          <line
+            key={i} x1={CX + R0 * Math.cos(a)} y1={CY - R0 * Math.sin(a)} x2={CX + r1 * Math.cos(a)} y2={CY - r1 * Math.sin(a)}
+            stroke="#fff" strokeWidth="2.2" strokeLinecap="round" className="rag-gauge__tick"
+            style={{ opacity: i <= lit ? 0.35 + (0.65 * i) / N : 0.1, animationDelay: `${i * 14}ms` }}
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
+function ScoreSection({ faithSeries, answeredShare, onOpenTraces }) {
+  const vals = faithSeries.filter((v) => v != null);
+  const score = vals.length ? Math.round(avg(vals) * 100) : null;
+  const [first, second] = halves(vals);
+  const points = vals.length >= 2 ? Math.round((second - first) * 100) : null;
+  const verdict = score == null ? "Nothing to check yet" : score >= 85 ? "Well grounded" : score >= 70 ? "Mostly grounded" : "Needs attention";
+  return (
+    <section className="rag-card rag-card--dark rag-scorecard">
+      <Rings />
+      <div className="rag-scorecard__gauge">
+        <div className="rag-scorecard__title">Faithfulness score<span data-tip="Share of checked answers whose every claim matched a source chunk"><Icon name="info" size={15} /></span></div>
+        <div className="rag-scorecard__dial">
+          <ScoreGauge score={score} />
+          <div className="rag-scorecard__center">
+            <div className="rag-scorecard__num">
+              <span><CountUp value={score == null ? "—" : String(score)} /></span>
+              {points != null && points !== 0 && <span className={cls("rag-delta", points > 0 ? "rag-delta--good" : "rag-delta--bad")}>{points > 0 ? "+" : ""}{points}</span>}
+            </div>
+            <div className="rag-scorecard__of">of 100 points</div>
+          </div>
+        </div>
+      </div>
+      <div className="rag-scorecard__text">
+        <div className="rag-scorecard__verdict">{verdict}</div>
+        <p>
+          {score == null
+            ? "No answers with checkable claims in this range yet."
+            : `${fmtPct(answeredShare)} of questions were answered on the first pass, and ${score}% of checked answers had every claim backed by a source.`}
+        </p>
+        <button type="button" className="rag-underline-link rag-underline-link--lg" onClick={onOpenTraces}>
+          Inspect trace sessions <Icon name="arrowRight" size={16} stroke={2} className="rag-nudge" />
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+  return [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw) || 10 * p;
+}
+
+// Daily total tokens as hatched pill bars; the peak day (and the hovered one) is solid.
+export function TokenBars({ tokensByDay }) {
+  const uid = useId().replace(/:/g, "");
+  const [hover, setHover] = useState(null);
+  const W = 920, X0 = 52, X1 = 908, YT = 24, YB = 270;
+  const totals = tokensByDay.map((d) => d.prompt_tokens + d.completion_tokens);
+  const n = totals.length;
+  const step = niceStep(Math.max(...totals, 1) / 3);
+  const top = step * 3;
+  const y = (v) => YB - (v / top) * (YB - YT);
+  const slot = (X1 - X0) / Math.max(n, 1);
+  const bw = Math.min(33, slot * 0.62);
+  const peak = totals.indexOf(Math.max(...totals));
+  const mean = avg(totals.filter((t) => t > 0));
+  const every = Math.ceil(n / 14);
+  const hovered = hover != null ? tokensByDay[hover] : null;
+
+  return (
+    <div className="rag-chart-hover-wrap">
+      <svg viewBox={`0 0 ${W} 310`} className="rag-tokbars" role="img" aria-label="Daily token usage">
+        <defs>
+          <pattern id={`h${uid}`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="7" stroke="#B5B4AE" strokeWidth="2" />
+          </pattern>
+          <linearGradient id={`g${uid}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#141414" /><stop offset="1" stopColor="#4A4A4A" />
+          </linearGradient>
+        </defs>
+        {[0, 1, 2, 3].map((k) => (
+          <g key={k}>
+            <line x1={X0} x2={X1} y1={y(k * step)} y2={y(k * step)} stroke="#D9D8D2" strokeDasharray={k ? "4 5" : "0"} />
+            <text x={X0 - 12} y={y(k * step) + 4} textAnchor="end" className="rag-svg-label">{fmtK(k * step)}</text>
+          </g>
+        ))}
+        {totals.map((t, i) => {
+          const x = X0 + slot * i + (slot - bw) / 2;
+          const solid = i === peak || i === hover;
+          return (
+            <g key={tokensByDay[i].date} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover((h) => (h === i ? null : h))}>
+              <rect x={X0 + slot * i} y={YT} width={slot} height={YB - YT} fill="transparent" />
+              {t > 0 && (
+                <rect
+                  x={x} y={y(t)} width={bw} height={YB - y(t)} rx={bw / 2}
+                  fill={solid ? `url(#g${uid})` : `url(#h${uid})`} stroke={solid ? "none" : "#C4C3BD"}
+                  className="rag-grow-y rag-tokbars__bar" style={{ animationDelay: `${i * 0.03}s` }}
+                />
+              )}
+              {i % every === 0 && (
+                <text x={x + bw / 2} y="296" textAnchor="middle" className={cls("rag-svg-label", i === hover && "rag-svg-label--on")}>
+                  {fmtDateShort(tokensByDay[i].date)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+        {mean > 0 && (
+          <g className="rag-tokbars__avg">
+            <line x1={X0} x2={X1} y1={y(mean)} y2={y(mean)} stroke="#6E6D67" strokeWidth="1.4" strokeDasharray="5 5" />
+            <text x={X1} y={y(mean) - 7} textAnchor="end" className="rag-svg-label">avg {fmtK(mean)}</text>
+          </g>
+        )}
+      </svg>
+      {hovered && (
+        <ChartTooltip leftPct={((X0 + slot * (hover + 0.5)) / W) * 100} topPct={(y(totals[hover]) / 310) * 100}>
+          <div className="rag-chart-tooltip__title">{fmtDateShort(hovered.date)}</div>
+          <div className="rag-chart-tooltip__row">Prompt · {hovered.prompt_tokens.toLocaleString()}</div>
+          <div className="rag-chart-tooltip__row">Completion · {hovered.completion_tokens.toLocaleString()}</div>
+          <div className="rag-chart-tooltip__row rag-strong">Total · {totals[hover].toLocaleString()}</div>
+        </ChartTooltip>
+      )}
+    </div>
+  );
+}
+
+const HEAT_ROWS = [["12 AM – 8 AM", 0, 8], ["8 AM – 12 PM", 8, 12], ["12 PM – 4 PM", 12, 16], ["4 PM – 12 AM", 16, 24]];
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+// Buckets question timestamps by the viewer's local weekday × time-of-day band.
+export function heatCounts(isoTimes) {
+  const grid = HEAT_ROWS.map(() => Array(7).fill(0));
+  for (const iso of isoTimes) {
+    const d = new Date(iso);
+    const row = HEAT_ROWS.findIndex(([, a, b]) => d.getHours() >= a && d.getHours() < b);
+    grid[row][(d.getDay() + 6) % 7] += 1; // getDay: 0 = Sunday → last column
+  }
+  return grid;
+}
+
+function QuestionHeatmap({ askedAt, dayCount }) {
+  const grid = heatCounts(askedAt);
+  const max = Math.max(1, ...grid.flat());
+  return (
+    <section className="rag-card rag-card--pad rag-panel rag-panel--wide">
+      <SectionHead title="Questions by time" sub={`When people ask, last ${dayCount} days`}>
+        <div className="rag-heat-legend" aria-hidden="true">
+          Fewer{HEAT.map((c) => <span key={c} style={{ background: c }} />)}More
+        </div>
+      </SectionHead>
+      <div className="rag-heat">
+        <span />
+        {DAYS.map((d) => <span key={d} className="rag-heat__day">{d}</span>)}
+        {HEAT_ROWS.map(([label], r) => (
+          <FragmentRow key={label} label={label} counts={grid[r]} max={max} r={r} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function FragmentRow({ label, counts, max, r }) {
+  return (
+    <>
+      <span className="rag-heat__band">{label}</span>
+      {counts.map((c, i) => {
+        const level = c ? Math.ceil((c / max) * 4) : 0;
+        return (
+          <span
+            key={i} className="rag-heat__cell" data-tip={`${DAYS[i]} · ${c} question${c === 1 ? "" : "s"}`}
+            style={{ background: HEAT[level], animationDelay: `${(r * 7 + i) * 18}ms` }}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function GatePanel({ gateOutcomes }) {
+  const total = GATE_KEYS.reduce((a, k) => a + (gateOutcomes[k] || 0), 0);
+  const pct = (k) => (total ? (gateOutcomes[k] || 0) / total : 0);
+  return (
+    <section className="rag-card rag-card--pad rag-panel">
+      <SectionHead title="Gate outcomes" sub={`${total} question${total === 1 ? "" : "s"}`} />
+      <HalfDonut
+        ariaLabel={GATE_KEYS.map((k) => `${GATE_LABEL[k]} ${fmtPct(pct(k))}`).join(", ")}
+        segments={GATE_KEYS.map((k) => ({ value: gateOutcomes[k] || 0, color: GATE_FILL[k], title: `${GATE_LABEL[k]} · ${fmtPct(pct(k))}` }))}
+      >
+        <text x="160" y="140" textAnchor="middle" className="rag-halfdonut__num">{fmtPct(pct("answered"))}</text>
+        <text x="160" y="163" textAnchor="middle" className="rag-halfdonut__sub">answered first pass</text>
+      </HalfDonut>
+      <div className="rag-legend">
+        {GATE_KEYS.map((k) => (
+          <span key={k} className="rag-legend__item">
+            <span className={cls("rag-legend__dot", k === "no-match" && "rag-hatch")} style={k === "no-match" ? undefined : { background: GATE_FILL[k] }} />
+            {GATE_LABEL[k]} {fmtPct(pct(k))}
+          </span>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// Shared bar row: label · track · value. kind: "solid" (LLM/used) or "hatch" (local).
+export function BarRow({ label, pct, value, kind = "solid", strong, delay = 0, labelWidth = 112 }) {
+  return (
+    <div className="rag-barrow" style={{ gridTemplateColumns: `${labelWidth}px minmax(0,1fr) 64px` }}>
+      <span className={cls("rag-barrow__label", strong && "rag-strong")} title={label}>{label}</span>
+      <span className="rag-track">
+        <span className={cls("rag-track__fill rag-grow-x", kind === "hatch" && "rag-hatch")} style={{ width: `${Math.max(1.5, pct)}%`, animationDelay: `${delay}s` }} />
+      </span>
+      <span className="rag-barrow__value">{value}</span>
+    </div>
+  );
+}
+
+export function BarLegend({ solid, hatch }) {
+  return (
+    <div className="rag-legend rag-legend--inline">
+      <span className="rag-legend__item"><span className="rag-legend__swatch" />{solid}</span>
+      <span className="rag-legend__item"><span className="rag-legend__swatch rag-hatch" />{hatch}</span>
+    </div>
+  );
+}
+
+function StageLatencyPanel({ stageLatency }) {
+  const maxMs = Math.max(...stageLatency.map((s) => s.avg_ms || 0), 1);
+  return (
+    <section id="insights-stages" className="rag-card rag-card--pad rag-panel">
+      <SectionHead title="Avg latency per stage"><BarLegend solid="LLM" hatch="Local" /></SectionHead>
+      <div className="rag-bars">
+        {stageLatency.map((s, i) => (
+          <BarRow
+            key={s.stage} label={STAGE_LABEL[s.stage] || s.stage} pct={((s.avg_ms || 0) / maxMs) * 100}
+            value={fmtMs(s.avg_ms)} kind={s.is_api ? "solid" : "hatch"} strong={s.avg_ms === maxMs} delay={i * 0.04}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// File-level rollup of chunkInsights' per-chunk stats.
+function TopFilesPanel({ chunkData }) {
+  if (!chunkData || chunkData.chunks.length === 0) return null;
+  const byFile = new Map();
+  for (const c of chunkData.chunks) {
+    const e = byFile.get(c.file_path) || { path: c.file_path, candidates: 0, used: 0, scoreSum: 0, scoreCount: 0 };
+    e.candidates += c.candidate_count;
+    e.used += c.used_count;
+    if (c.avg_rerank_score != null) { e.scoreSum += c.avg_rerank_score; e.scoreCount += 1; }
+    byFile.set(c.file_path, e);
+  }
+  const files = [...byFile.values()].sort((a, b) => b.candidates - a.candidates).slice(0, 6);
+  return (
+    <section className="rag-card rag-card--pad rag-panel">
+      <SectionHead title="Most retrieved files" sub="Used / retrieved · avg rerank score" />
+      <div className="rag-topfiles">
+        {files.map((f, i) => (
+          <div key={f.path} className="rag-topfiles__row">
+            <div className="rag-topfiles__head">
+              <span className="rag-strong rag-topfiles__path" title={f.path}>{f.path.split("/").pop()}</span>
+              <span className="rag-dim">{f.used}/{f.candidates} · {f.scoreCount ? (f.scoreSum / f.scoreCount).toFixed(2) : "—"}</span>
+            </div>
+            <span className="rag-track rag-track--lg" data-tip={f.path}>
+              <span className={cls("rag-track__fill rag-grow-x", i > 0 && "rag-hatch")} style={{ width: `${Math.min(100, Math.max(2, (f.used / (f.candidates || 1)) * 100))}%`, animationDelay: `${i * 0.06}s` }} />
+            </span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function usePage(itemCount, size) {
+  const [page, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(itemCount / size));
+  return [Math.min(page, totalPages), setPage, totalPages];
+}
+
+function Pagination({ page, setPage, totalPages }) {
+  if (totalPages <= 1) return null;
+  return (
+    <div className="rag-pagination">
+      <button type="button" className="rag-text-btn" disabled={page <= 1} onClick={() => setPage(page - 1)}>‹ Prev</button>
+      <span>Page {page} of {totalPages}</span>
+      <button type="button" className="rag-text-btn" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next ›</button>
+    </div>
+  );
+}
+
+function ChatsTable({ chats, onSelect }) {
+  const SIZE = 6;
+  const [page, setPage, totalPages] = usePage(chats.length, SIZE);
+  return (
+    <section id="insights-chats" className="rag-card rag-table-card rag-panel">
+      <div className="rag-table-card__title">Chats</div>
+      <div className="rag-table-scroll">
+        <table className="rag-table">
+          <thead><tr><th>Chat</th><th className="r">Msgs</th><th className="r">Cache hit</th><th className="r">Avg latency</th></tr></thead>
+          <tbody>
+            {chats.length === 0 && <tr><td colSpan={4} className="rag-dim">No chats in this space yet.</td></tr>}
+            {chats.slice((page - 1) * SIZE, page * SIZE).map((c) => (
+              <tr key={c.id} className="rag-table__click" onClick={() => onSelect(c.id)}>
+                <td className="rag-strong">{c.title}</td>
+                <td className="r rag-mono">{c.message_count}</td>
+                <td className="r"><span className="rag-chip rag-chip--good">{fmtPct(c.cache_hit_rate)}</span></td>
+                <td className="r rag-mono">{fmtMs(c.avg_latency_ms)}<Icon name="chevronRight" size={15} className="rag-row-chev" /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Pagination page={page} setPage={setPage} totalPages={totalPages} />
+    </section>
+  );
+}
+
+function ChunkExplorer({ chunkData }) {
+  const SIZE = 8;
+  const [filter, setFilter] = useState("");
+  const [sort, setSort] = useState({ key: "candidate_count", dir: "desc" });
+  const q = filter.trim().toLowerCase();
+  const rows = (chunkData?.chunks || []).filter((c) => !q || c.file_path.toLowerCase().includes(q));
+  rows.sort((a, b) => (sort.dir === "desc" ? b[sort.key] - a[sort.key] : a[sort.key] - b[sort.key]));
+  const [page, setPage, totalPages] = usePage(rows.length, SIZE);
+  if (!chunkData) return null;
+
+  const sortBy = (key) => setSort((s) => ({ key, dir: s.key === key && s.dir === "desc" ? "asc" : "desc" }));
+  const arrow = (key) => (sort.key === key ? (sort.dir === "desc" ? " ↓" : " ↑") : "");
+
+  return (
+    <section className="rag-card rag-table-card rag-panel">
+      <div className="rag-table-card__title rag-table-card__title--bar">
+        <span>Chunk explorer <span className="rag-mono rag-dim rag-small">· {rows.length} of {chunkData.chunk_count}</span></span>
+        <label className="rag-search">
+          <Icon name="search" size={15} />
+          <input placeholder="Filter chunks…" aria-label="Filter chunks" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        </label>
+      </div>
+      <div className="rag-table-scroll">
+        <table className="rag-table">
+          <thead>
+            <tr>
+              <th>Chunk</th>
+              <th className="r rag-sortable" onClick={() => sortBy("candidate_count")}>Retr.{arrow("candidate_count")}</th>
+              <th className="r rag-sortable" onClick={() => sortBy("used_count")}>Used{arrow("used_count")}</th>
+              <th className="r">Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 && <tr><td colSpan={4} className="rag-dim">No chunks match this filter.</td></tr>}
+            {rows.slice((page - 1) * SIZE, page * SIZE).map((c) => (
+              <tr key={c.chunk_id}>
+                <td className="rag-mono rag-small rag-truncate" title={c.file_path}>{c.file_path}</td>
+                <td className="r rag-mono">{c.candidate_count}</td>
+                <td className="r rag-mono rag-good">{c.used_count}</td>
+                <td className="r rag-mono">{c.avg_rerank_score != null ? c.avg_rerank_score.toFixed(2) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Pagination page={page} setPage={setPage} totalPages={totalPages} />
+    </section>
+  );
+}
+
+function DateRangePill({ range, minDate, maxDate, dayCount, onChange }) {
+  if (!range) return null;
+  return (
+    <label className="rag-date-pill">
+      <Icon name="calendar" size={16} />
+      <input type="date" aria-label="Start date" value={range.start} min={minDate} max={range.end} onChange={(e) => onChange(e.target.value, range.end)} />
+      <span className="rag-dim">–</span>
+      <input type="date" aria-label="End date" value={range.end} min={range.start} max={maxDate} onChange={(e) => onChange(range.start, e.target.value)} />
+      <span className="rag-dim">· {dayCount} day{dayCount === 1 ? "" : "s"}</span>
+    </label>
+  );
+}
+
+function addDays(iso, n) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+const scrollTo = (id) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+
+function SpaceOverview({ ctl, onOpenTraces }) {
+  const { spaceData: d, chunkData, openChat, setDateRange } = ctl;
+  const gateTotal = GATE_KEYS.reduce((a, k) => a + (d.gate_outcomes[k] || 0), 0);
+  const tokenTotals = d.tokens_by_day.map((x) => x.prompt_tokens + x.completion_tokens);
+  const tokenSum = tokenTotals.reduce((a, b) => a + b, 0);
+  const span = d.range_day_count === 7 ? "7" : d.range_day_count === 14 ? "14" : "custom";
+  const note = `vs earlier ${d.range_day_count}d`;
+
+  return (
+    <>
+      <section aria-label="Key metrics" className="rag-stat-grid rag-stat-grid--4 rag-stagger">
+        <KpiCard tone="dark" label="Cache hit rate" value={fmtPct(d.cache_hit_rate)} series={d.cache_hit_by_day.map((x) => x.hit_rate)} deltaNote={note} linkLabel="See chats" onLink={() => scrollTo("insights-chats")} />
+        <KpiCard label="Avg total latency" value={fmtMs(d.avg_latency_ms)} series={d.latency_by_day.map((x) => x.avg_ms)} goodWhenUp={false} deltaNote={note} linkLabel="See stages" onLink={() => scrollTo("insights-stages")} />
+        <KpiCard tone="grey" label="Tokens / day" value={fmtK(avg(tokenTotals))} series={tokenTotals} goodWhenUp={false} deltaNote={note} linkLabel="See usage" onLink={() => scrollTo("insights-tokens")} />
+        <KpiCard tone="grey2" label="Decomposition rate" value={fmtPct(d.decomposition_rate)} series={d.decomposition_by_day.map((x) => x.rate)} deltaNote="multi-hop" linkLabel="See traces" onLink={onOpenTraces} />
+      </section>
+
+      <ScoreSection
+        faithSeries={d.faithfulness_by_day.map((x) => x.faithful_rate)}
+        answeredShare={gateTotal ? (d.gate_outcomes.answered || 0) / gateTotal : 0}
+        onOpenTraces={onOpenTraces}
+      />
+
+      <section id="insights-tokens" className="rag-card rag-card--pad rag-panel">
+        <SectionHead title="Token usage" sub={`${fmtK(tokenSum)} tokens across ${d.range_day_count} days`}>
+          <Segmented
+            label="Token range" value={span}
+            options={[{ value: "7", label: "7d" }, { value: "14", label: "14d" }]}
+            onChange={(v) => setDateRange(addDays(d.range_max_date, -(Number(v) - 1)), d.range_max_date)}
+          />
+        </SectionHead>
+        <TokenBars tokensByDay={d.tokens_by_day} />
+      </section>
+
+      <div className="rag-row">
+        <QuestionHeatmap askedAt={d.asked_at || []} dayCount={d.range_day_count} />
+        <GatePanel gateOutcomes={d.gate_outcomes} />
+      </div>
+      <div className="rag-row">
+        <StageLatencyPanel stageLatency={d.stage_latency} />
+        <TopFilesPanel chunkData={chunkData} />
+      </div>
+      <div className="rag-row">
+        <ChatsTable chats={d.chats} onSelect={openChat} />
+        <ChunkExplorer chunkData={chunkData} />
+      </div>
+    </>
+  );
+}
+
+function ChatDrilldown({ ctl }) {
+  const { chatData, openQuestion, loadingTraceId } = ctl;
+  const [filter, setFilter] = useState("");
+  const [outcome, setOutcome] = useState("all");
+  if (!chatData) return <p className="rag-hint rag-loading">Loading chat…</p>;
+
+  const q = filter.trim().toLowerCase();
+  const rows = chatData.questions.filter((x) => (!q || x.question.toLowerCase().includes(q)) && (outcome === "all" || x.gate_outcome === outcome));
+
+  return (
+    <>
+      <section className="rag-stat-grid rag-stat-grid--3 rag-stagger">
+        <KpiCard tone="dark" label="Questions" value={String(chatData.question_count)} series={[]} />
+        <KpiCard label="Cache hit rate" value={fmtPct(chatData.cache_hit_rate)} series={[]} />
+        <KpiCard tone="grey" label="Avg latency" value={fmtMs(chatData.avg_latency_ms)} series={[]} />
+      </section>
+      <div className="rag-toolbar">
+        <label className="rag-search">
+          <Icon name="search" size={15} />
+          <input placeholder="Filter questions…" aria-label="Filter questions" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        </label>
+        <Segmented
+          label="Outcome" value={outcome} onChange={setOutcome}
+          options={[{ value: "all", label: "All" }, ...GATE_KEYS.map((k) => ({ value: k, label: GATE_LABEL[k] }))]}
+        />
+      </div>
+      <section className="rag-card rag-table-card">
+        <div className="rag-table-scroll">
+          <table className="rag-table">
+            <thead><tr><th>Time</th><th>Question</th><th>Gate</th><th>Cache</th><th className="r">Chunks</th><th className="r">Latency</th><th className="r">Tokens in/out</th><th>Model</th></tr></thead>
+            <tbody>
+              {rows.length === 0 && <tr><td colSpan={8} className="rag-dim">No questions match this filter.</td></tr>}
+              {rows.map((x) => (
+                <tr key={x.message_id} className="rag-table__click" onClick={() => openQuestion(x)}>
+                  <td className="rag-dim rag-mono rag-small">{new Date(x.asked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</td>
+                  <td className="rag-truncate rag-strong">{loadingTraceId === x.message_id ? <span className="rag-loading">Loading trace…</span> : x.question}</td>
+                  <td><span className={cls("rag-tag", `rag-tag--${GATE_TONE[x.gate_outcome]}`)}>{GATE_LABEL[x.gate_outcome]}</span></td>
+                  <td className={x.cache_hit ? "rag-good rag-strong" : "rag-dim"}>{x.cache_hit ? "Hit" : "Miss"}</td>
+                  <td className="r rag-mono">{x.cache_hit ? "—" : x.chunk_count}</td>
+                  <td className="r rag-mono">{fmtMs(x.latency_ms)}</td>
+                  <td className="r rag-mono">{x.tokens.prompt_tokens.toLocaleString()} / {x.tokens.completion_tokens.toLocaleString()}</td>
+                  <td className="rag-mono rag-small rag-dim rag-truncate">{x.model}<Icon name="chevronRight" size={15} className="rag-row-chev" /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
+  );
+}
+
+// Space overview ↔ one chat's question list, plus the question-detail overlay (the
+// shared PipelineOverlay, with the cache fields merged onto the trace as before).
+function useInsightsController(spaceId) {
   const [chatId, setChatId] = useState(null);
   const [spaceData, setSpaceData] = useState(null);
   const [chunkData, setChunkData] = useState(null);
@@ -168,10 +636,6 @@ export function useInsightsController(spaceId, enabled = true) {
   const [error, setError] = useState(null);
   const [trace, setTrace] = useState(null);
   const [loadingTraceId, setLoadingTraceId] = useState(null);
-  // {start, end} once resolved from the backend's own default (last 14 days) — null
-  // means "not resolved yet", never a stale value from a previous space, since
-  // refreshSpace always takes the range to use as an explicit argument rather than
-  // reading this state itself.
   const [range, setRange] = useState(null);
 
   function refreshSpace(explicitRange) {
@@ -186,30 +650,18 @@ export function useInsightsController(spaceId, enabled = true) {
   }
 
   useEffect(() => {
-    if (!enabled) return; // e.g. a non-admin viewer — insights is an admin-only route
     setChatId(null);
     setChatData(null);
     setRange(null);
     refreshSpace(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spaceId, enabled]);
-
-  function setDateRange(start, end) {
-    refreshSpace({ start, end });
-  }
+  }, [spaceId]);
 
   function openChat(id) {
     setChatId(id);
-    setError(null);
-    chatInsights(spaceId, id)
-      .then(setChatData)
-      .catch((err) => setError(err.message));
-  }
-
-  function backToSpace() {
-    setChatId(null);
     setChatData(null);
-    refreshSpace(range);
+    setError(null);
+    chatInsights(spaceId, id).then(setChatData).catch((err) => setError(err.message));
   }
 
   async function openQuestion(row) {
@@ -217,10 +669,10 @@ export function useInsightsController(spaceId, enabled = true) {
     try {
       const t = await messageTrace(row.message_id);
       if (!t.meta) Object.assign(t, await messageVectors(row.message_id));
-      t.cache_hit = row.cache_hit;
-      t.cache_kind = row.cache_kind;
-      t.cache_match_question = row.cache_match_question;
-      t.cache_match_score = row.cache_match_score;
+      Object.assign(t, {
+        cache_hit: row.cache_hit, cache_kind: row.cache_kind,
+        cache_match_question: row.cache_match_question, cache_match_score: row.cache_match_score,
+      });
       setTrace(t);
     } finally {
       setLoadingTraceId(null);
@@ -229,592 +681,60 @@ export function useInsightsController(spaceId, enabled = true) {
 
   return {
     chatId, spaceData, chunkData, chatData, error, trace, setTrace, loadingTraceId, range,
-    refreshSpace, setDateRange, openChat, backToSpace, openQuestion,
+    setDateRange: (start, end) => refreshSpace({ start, end }),
+    openChat, backToSpace: () => { setChatId(null); setChatData(null); }, openQuestion,
   };
 }
 
-export function StatCard({ label, value, sub }) {
-  return (
-    <div className="rag-insight-card">
-      <span className="rag-insight-card__label">{label}</span>
-      <span className="rag-insight-card__value">{value}</span>
-      {sub && <span className="rag-insight-card__sub">{sub}</span>}
-    </div>
-  );
-}
+export function InsightsPage({ spaceId, onOpenTraces }) {
+  const ctl = useInsightsController(spaceId);
+  const [space, setSpace] = useState(null);
+  const [sub, setSub] = useState("overview");
+  const { chatId, chatData, spaceData, error, trace, setTrace, range, setDateRange, backToSpace } = ctl;
 
-const GATE_COLOR_VAR = { accent2: "var(--accent2)", warn: "var(--warn)", accent: "var(--accent)", doc: "var(--doc)" };
-const GATE_KEYS = ["answered", "no-match", "wide-fallback", "partial"];
-const GATE_PCT_FIELD = {
-  answered: "answered_pct", "no-match": "no_match_pct", "wide-fallback": "wide_fallback_pct",
-  partial: "partial_pct",
-};
-
-// Days with zero questions are dropped from the band paths entirely (rather than
-// plotted as a 0% dip) — same "no data" vs. "asked, got nothing" distinction the rest
-// of this page preserves, just expressed as a gap in the stack instead of a gap in a line.
-function GateOutcomeTrend({ gateOutcomes, gateOutcomesByDay, rangeDayCount, rangeStartLabel, rangeEndLabel }) {
-  const [hoverIdx, setHoverIdx] = useState(null);
-  const total = Object.values(gateOutcomes).reduce((a, b) => a + b, 0);
-  const X0 = 40, X1 = 770, Y_TOP = 16, Y_BOTTOM = 176;
-  const n = gateOutcomesByDay.length;
-  const xAt = (i) => (n > 1 ? X0 + (i / (n - 1)) * (X1 - X0) : (X0 + X1) / 2);
-
-  const pts = gateOutcomesByDay
-    .map((d, i) => {
-      if (!d.total) return null;
-      const cum1 = d.answered_pct || 0;
-      const cum2 = cum1 + (d.partial_pct || 0);
-      const cum3 = cum2 + (d.wide_fallback_pct || 0);
-      const cum4 = cum3 + (d.no_match_pct || 0);
-      return { x: xAt(i), cum1, cum2, cum3, cum4 };
-    })
-    .filter(Boolean);
-
-  const toY = (f) => Y_BOTTOM - f * (Y_BOTTOM - Y_TOP);
-  function band(topKey, botKey) {
-    if (pts.length < 2) return "";
-    let d = `M${pts[0].x.toFixed(1)},${toY(pts[0][topKey]).toFixed(1)}`;
-    for (let i = 1; i < pts.length; i++) d += ` L${pts[i].x.toFixed(1)},${toY(pts[i][topKey]).toFixed(1)}`;
-    for (let i = pts.length - 1; i >= 0; i--) d += ` L${pts[i].x.toFixed(1)},${toY(botKey ? pts[i][botKey] : 0).toFixed(1)}`;
-    return `${d} Z`;
-  }
-  const bands = [
-    { key: "answered", d: band("cum1", null), color: GATE_COLOR_VAR.accent2 },
-    { key: "partial", d: band("cum2", "cum1"), color: GATE_COLOR_VAR.doc },
-    { key: "wide-fallback", d: band("cum3", "cum2"), color: GATE_COLOR_VAR.accent },
-    { key: "no-match", d: band("cum4", "cum3"), color: GATE_COLOR_VAR.warn },
-  ];
-
-  const step = n > 1 ? (X1 - X0) / (n - 1) : X1 - X0;
-  const hovered = hoverIdx != null ? gateOutcomesByDay[hoverIdx] : null;
+  useEffect(() => {
+    getSpace(spaceId).then(setSpace).catch(() => setSpace(null));
+  }, [spaceId]);
 
   return (
-    <div className="rag-insight-panel">
-      <div className="rag-insight-panel__title">Gate outcomes ({rangeDayCount}d)</div>
-      <div className="rag-gate-trend__legend">
-        {GATE_KEYS.map((k) => (
-          <span key={k} className="rag-gate-bar__legend-item">
-            <span className={cls("rag-gate-bar__dot", `rag-gate-bar__dot--${GATE_TONE[k]}`)} />
-            {GATE_LABEL[k]}
-            <span className="rag-mono rag-dim">{fmtPct(total ? gateOutcomes[k] / total : 0)}</span>
-          </span>
-        ))}
-      </div>
-      <div className="rag-chart-hover-wrap">
-        <svg viewBox="0 0 780 202" preserveAspectRatio="none" className="rag-gate-trend__svg">
-          <line x1={X0} y1={Y_BOTTOM} x2={X1} y2={Y_BOTTOM} className="rag-chart__axis" />
-          <line x1={X0} y1="96" x2={X1} y2="96" className="rag-chart__axis" strokeDasharray="3 3" />
-          <line x1={X0} y1={Y_TOP} x2={X1} y2={Y_TOP} className="rag-chart__axis" />
-          <text x={X0 - 8} y={Y_BOTTOM + 3} textAnchor="end" className="rag-chart__value">0%</text>
-          <text x={X0 - 8} y="99" textAnchor="end" className="rag-chart__value">50%</text>
-          <text x={X0 - 8} y={Y_TOP + 3} textAnchor="end" className="rag-chart__value">100%</text>
-          {pts.length >= 2
-            ? bands.map((b) => <path key={b.key} d={b.d} fill={b.color} opacity="0.88" stroke="var(--panel)" strokeWidth="1" />)
-            : <text x={(X0 + X1) / 2} y={(Y_TOP + Y_BOTTOM) / 2} textAnchor="middle" className="rag-chart__value">Not enough data yet</text>}
-          <text x={X0} y="198" className="rag-chart__value">{rangeStartLabel}</text>
-          <text x={X1} y="198" textAnchor="end" className="rag-chart__value">{rangeEndLabel}</text>
-          {hoverIdx != null && (
-            <line x1={xAt(hoverIdx)} y1={Y_TOP} x2={xAt(hoverIdx)} y2={Y_BOTTOM} className="rag-chart__guide" />
-          )}
-          {/* One invisible hit-area per day (including no-data days, so hovering a gap still
-              explains itself) rather than continuous mouse tracking — cheaper and exact. */}
-          {gateOutcomesByDay.map((d, i) => (
-            <rect
-              key={d.date}
-              x={Math.max(X0, xAt(i) - step / 2)} y={Y_TOP}
-              width={Math.min(X1, xAt(i) + step / 2) - Math.max(X0, xAt(i) - step / 2)} height={Y_BOTTOM - Y_TOP}
-              fill="transparent"
-              onMouseEnter={() => setHoverIdx(i)}
-              onMouseLeave={() => setHoverIdx((h) => (h === i ? null : h))}
-            />
-          ))}
-        </svg>
-        {hovered && (
-          <ChartTooltip leftPct={(xAt(hoverIdx) / 780) * 100} topPct={4}>
-            <div className="rag-chart-tooltip__title">{fmtDateShort(hovered.date)}</div>
-            {hovered.total
-              ? (
-                <>
-                  <div className="rag-dim" style={{ marginBottom: 4 }}>{hovered.total} question{hovered.total === 1 ? "" : "s"}</div>
-                  {GATE_KEYS.map((k) => (
-                    <div className="rag-chart-tooltip__row" key={k}>
-                      <span className={cls("rag-chart-tooltip__dot", `rag-gate-bar__dot--${GATE_TONE[k]}`)} />
-                      {GATE_LABEL[k]} · {fmtPct(hovered[GATE_PCT_FIELD[k]] || 0)}
-                    </div>
-                  ))}
-                </>
-              )
-              : <div className="rag-dim">No questions this day</div>}
-          </ChartTooltip>
+    <div className="rag-page">
+      <PageHead title="Insights" sub="This space's retrieval pipeline, aggregated.">
+        {spaceData && (
+          <span className="rag-live-pill"><span className="rag-live-dot" /><span className="rag-mono">{spaceData.range_day_count}d pipeline live</span></span>
         )}
-      </div>
-    </div>
-  );
-}
+      </PageHead>
 
-function StageLatencyPanel({ stageLatency }) {
-  const maxMs = Math.max(...stageLatency.map((s) => s.avg_ms || 0), 1);
-  return (
-    <div className="rag-insight-panel">
-      <div className="rag-insight-panel__title">
-        Avg latency per stage
-        <span className="rag-insight-panel__legend">
-          <span><span className="rag-dot rag-dot--accent" /> LLM call</span>
-          <span><span className="rag-dot rag-dot--local" /> local</span>
-        </span>
-      </div>
-      <div className="rag-stage-bars">
-        {stageLatency.map((s) => (
-          <div className="rag-stage-bars__row" key={s.stage}>
-            <span className="rag-stage-bars__label">{STAGE_LABEL[s.stage]}</span>
-            <span className="rag-stage-bars__track">
-              <span
-                className={cls("rag-stage-bars__fill", s.is_api ? "rag-stage-bars__fill--accent" : "rag-stage-bars__fill--local")}
-                style={{ width: s.avg_ms ? `${(s.avg_ms / maxMs) * 100}%` : "0%" }}
-              />
-            </span>
-            <span className="rag-mono rag-stage-bars__ms">{fmtMs(s.avg_ms)}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
+      <nav className="rag-crumbs" aria-label="Breadcrumb">
+        <button type="button" className="rag-text-btn" onClick={backToSpace} disabled={!chatId}>{space?.name || "Space"} Insights</button>
+        <Icon name="chevronRight" size={14} />
+        <span className="rag-strong">{chatId ? chatData?.title || "…" : sub === "connectors" ? "Connectors" : "Overview"}</span>
+      </nav>
 
-// Single line, total tokens (prompt + completion) per day — real daily sums from stored
-// traces, not an estimate. A day with zero questions is a genuine 0, not a gap, unlike
-// the gate/cache-hit trends: token usage has no "no data" vs. "data but zero" distinction
-// to preserve.
-export function TokenUsageTrend({ tokensByDay, rangeDayCount, rangeStartLabel, rangeEndLabel }) {
-  const gradientId = useId();
-  const [hoverIdx, setHoverIdx] = useState(null);
-  const X0 = 40, X1 = 770, Y_TOP = 16, Y_BOTTOM = 176;
-  const totals = tokensByDay.map((d) => d.prompt_tokens + d.completion_tokens);
-  const grandTotal = totals.reduce((a, b) => a + b, 0);
-  const maxTotal = Math.max(...totals, 1) * 1.1;
-  const n = totals.length;
-  const xAt = (i) => (n > 1 ? X0 + (i / (n - 1)) * (X1 - X0) : (X0 + X1) / 2);
-  const yAt = (v) => Y_BOTTOM - (v / maxTotal) * (Y_BOTTOM - Y_TOP);
-  const points = totals.map((v, i) => ({ x: xAt(i), y: yAt(v) }));
-  const line = points.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-  const area = points.length ? `${line} L${points[n - 1].x.toFixed(1)},${Y_BOTTOM} L${points[0].x.toFixed(1)},${Y_BOTTOM} Z` : "";
-  const step = n > 1 ? (X1 - X0) / (n - 1) : X1 - X0;
-  const hovered = hoverIdx != null ? tokensByDay[hoverIdx] : null;
-
-  return (
-    <div className="rag-insight-panel">
-      <div className="rag-insight-panel__title" style={{ justifyContent: "space-between" }}>
-        <span>Token usage</span>
-        <span className="rag-mono rag-dim">{grandTotal.toLocaleString()} total</span>
-      </div>
-      <div className="rag-chart-hover-wrap">
-        <svg viewBox="0 0 780 202" preserveAspectRatio="none" className="rag-gate-trend__svg">
-          <defs>
-            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
-            </linearGradient>
-          </defs>
-          <line x1={X0} y1={Y_BOTTOM} x2={X1} y2={Y_BOTTOM} className="rag-chart__axis" />
-          <line x1={X0} y1="96" x2={X1} y2="96" className="rag-chart__axis" strokeDasharray="3 3" />
-          <line x1={X0} y1={Y_TOP} x2={X1} y2={Y_TOP} className="rag-chart__axis" />
-          <text x={X0 - 8} y={Y_BOTTOM + 3} textAnchor="end" className="rag-chart__value">0</text>
-          <text x={X0 - 8} y={Y_TOP + 3} textAnchor="end" className="rag-chart__value">{Math.round(maxTotal).toLocaleString()}</text>
-          <path d={area} fill={`url(#${gradientId})`} />
-          <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <text x={X0} y="198" className="rag-chart__value">{rangeStartLabel}</text>
-          <text x={X1} y="198" textAnchor="end" className="rag-chart__value">{rangeEndLabel}</text>
-          {hoverIdx != null && (
-            <>
-              <line x1={xAt(hoverIdx)} y1={Y_TOP} x2={xAt(hoverIdx)} y2={Y_BOTTOM} className="rag-chart__guide" />
-              <circle cx={xAt(hoverIdx)} cy={yAt(totals[hoverIdx])} r="4" fill="var(--accent)" stroke="var(--panel)" strokeWidth="1.5" />
-            </>
+      {!chatId && (
+        <div className="rag-toolbar">
+          <Segmented label="Insights section" value={sub} onChange={setSub} options={[{ value: "overview", label: "Overview" }, { value: "connectors", label: "Connectors" }]} />
+          {sub === "overview" && spaceData && (
+            <DateRangePill range={range} minDate={spaceData.range_min_date} maxDate={spaceData.range_max_date} dayCount={spaceData.range_day_count} onChange={setDateRange} />
           )}
-          {tokensByDay.map((d, i) => (
-            <rect
-              key={d.date}
-              x={Math.max(X0, xAt(i) - step / 2)} y={Y_TOP}
-              width={Math.min(X1, xAt(i) + step / 2) - Math.max(X0, xAt(i) - step / 2)} height={Y_BOTTOM - Y_TOP}
-              fill="transparent"
-              onMouseEnter={() => setHoverIdx(i)}
-              onMouseLeave={() => setHoverIdx((h) => (h === i ? null : h))}
-            />
-          ))}
-        </svg>
-        {hovered && (
-          <ChartTooltip leftPct={(xAt(hoverIdx) / 780) * 100} topPct={4}>
-            <div className="rag-chart-tooltip__title">{fmtDateShort(hovered.date)}</div>
-            <div className="rag-chart-tooltip__row">Prompt · {hovered.prompt_tokens.toLocaleString()}</div>
-            <div className="rag-chart-tooltip__row">Completion · {hovered.completion_tokens.toLocaleString()}</div>
-            <div className="rag-chart-tooltip__row" style={{ fontWeight: 700 }}>
-              Total · {(hovered.prompt_tokens + hovered.completion_tokens).toLocaleString()}
-            </div>
-          </ChartTooltip>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function DateRangePicker({ range, minDate, maxDate, dayCount, onChange }) {
-  if (!range) return null;
-  return (
-    <div className="rag-date-range">
-      <span className="rag-date-range__label">Date range</span>
-      <input
-        type="date" className="rag-date-range__input" value={range.start}
-        min={minDate} max={range.end} onChange={(e) => onChange(e.target.value, range.end)}
-      />
-      <span className="rag-dim">to</span>
-      <input
-        type="date" className="rag-date-range__input" value={range.end}
-        min={range.start} max={maxDate} onChange={(e) => onChange(range.start, e.target.value)}
-      />
-      <span className="rag-hint" style={{ margin: 0 }}>{dayCount} day{dayCount === 1 ? "" : "s"} selected</span>
-    </div>
-  );
-}
-
-const PAGE_SIZE = 10;
-
-// Shared by ChatsTable/ChunkExplorer — `page` is clamped against the current item count
-// rather than reset via an effect, so a filter/sort change that shrinks the list below
-// the current page just falls back to the last valid page instead of showing blank.
-function usePage(itemCount) {
-  const [page, setPage] = useState(1);
-  const totalPages = Math.max(1, Math.ceil(itemCount / PAGE_SIZE));
-  const clamped = Math.min(page, totalPages);
-  return [clamped, setPage, totalPages];
-}
-
-function Pagination({ page, setPage, totalPages, totalItems }) {
-  if (totalItems === 0) return null;
-  const start = (page - 1) * PAGE_SIZE + 1;
-  const end = Math.min(page * PAGE_SIZE, totalItems);
-  return (
-    <div className="rag-pagination">
-      <span className="rag-dim">{start}–{end} of {totalItems}</span>
-      <div className="rag-pagination__buttons">
-        <button className="rag-btn--ghost rag-pagination__btn" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-          ‹ Prev
-        </button>
-        <span className="rag-dim">Page {page} of {totalPages}</span>
-        <button className="rag-btn--ghost rag-pagination__btn" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
-          Next ›
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function ChatsTable({ chats, onSelect }) {
-  const [page, setPage, totalPages] = usePage(chats.length);
-  const pageChats = chats.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-
-  return (
-    <div className="rag-insight-table">
-      <div className="rag-insight-table__title">Chats</div>
-      <div className="rag-insight-table__head" style={{ gridTemplateColumns: "1.7fr 60px 90px 90px 90px 110px 20px" }}>
-        <span>Chat</span><span>Msgs</span><span>Active</span><span>Cache hit</span><span>Avg latency</span><span>Tokens (in/out)</span><span />
-      </div>
-      {chats.length === 0 && <p className="rag-hint" style={{ padding: 16 }}>No chats in this space yet.</p>}
-      {pageChats.map((c) => (
-        <div
-          key={c.id}
-          className="rag-insight-table__row"
-          style={{ gridTemplateColumns: "1.7fr 60px 90px 90px 90px 110px 20px" }}
-          onClick={() => onSelect(c.id)}
-        >
-          <span className="rag-insight-table__strong">{c.title}</span>
-          <span className="rag-mono">{c.message_count}</span>
-          <span className="rag-dim">{new Date(c.last_active).toLocaleString()}</span>
-          <span className="rag-mono">{fmtPct(c.cache_hit_rate)}</span>
-          <span className="rag-mono">{fmtMs(c.avg_latency_ms)}</span>
-          <span className="rag-mono">{c.tokens.prompt_tokens.toLocaleString()} / {c.tokens.completion_tokens.toLocaleString()}</span>
-          <span className="rag-dim">›</span>
-        </div>
-      ))}
-      <Pagination page={page} setPage={setPage} totalPages={totalPages} totalItems={chats.length} />
-    </div>
-  );
-}
-
-function ChunkExplorer({ chunkData }) {
-  const [filter, setFilter] = useState("");
-  const [sort, setSort] = useState({ key: "candidate_count", dir: "desc" });
-
-  const filtered = chunkData
-    ? chunkData.chunks.filter(
-        (c) => !filter.trim() || c.file_path.toLowerCase().includes(filter.trim().toLowerCase())
-      )
-    : [];
-  filtered.sort((a, b) => (sort.dir === "desc" ? b[sort.key] - a[sort.key] : a[sort.key] - b[sort.key]));
-  const [page, setPage, totalPages] = usePage(filtered.length);
-  const pageChunks = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-
-  if (!chunkData) return null;
-
-  function toggleSort(key) {
-    setSort((s) => ({ key, dir: s.key === key && s.dir === "desc" ? "asc" : "desc" }));
-  }
-  const arrow = (key) => (sort.key === key ? (sort.dir === "desc" ? " ↓" : " ↑") : "");
-
-  return (
-    <div className="rag-insight-table">
-      <div className="rag-insight-table__title" style={{ display: "flex", justifyContent: "space-between", gap: 14 }}>
-        <span>Chunk Explorer <span className="rag-dim">· {filtered.length} of {chunkData.chunk_count} chunks</span></span>
-        <input
-          className="rag-input"
-          style={{ width: 230 }}
-          placeholder="Filter by source or location…"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
-      </div>
-      <div className="rag-insight-table__head" style={{ gridTemplateColumns: "1.7fr 70px 90px 80px 90px" }}>
-        <span>Chunk</span>
-        <span onClick={() => toggleSort("candidate_count")} style={{ cursor: "pointer" }}>Retr.{arrow("candidate_count")}</span>
-        <span>Rerank</span>
-        <span onClick={() => toggleSort("used_count")} style={{ cursor: "pointer" }}>Used{arrow("used_count")}</span>
-        <span>Avg score</span>
-      </div>
-      <div>
-        {filtered.length === 0 && <p className="rag-hint" style={{ padding: 16 }}>No chunks match this filter.</p>}
-        {pageChunks.map((c) => (
-          <div key={c.chunk_id} className="rag-insight-table__row" style={{ gridTemplateColumns: "1.7fr 70px 90px 80px 90px", cursor: "default" }}>
-            <span className="rag-mono rag-insight-table__truncate">{c.file_path}</span>
-            <span className="rag-mono">{c.candidate_count}</span>
-            <span className="rag-mono rag-dim">{c.reranked_count}</span>
-            <span className="rag-mono">{c.used_count}</span>
-            <span className="rag-mono rag-dim">{c.avg_rerank_score != null ? c.avg_rerank_score.toFixed(2) : "—"}</span>
-          </div>
-        ))}
-      </div>
-      <Pagination page={page} setPage={setPage} totalPages={totalPages} totalItems={filtered.length} />
-    </div>
-  );
-}
-
-// File-level rollup of the chunk-level stats chunkInsights returns — the mockup's
-// "Most retrieved files" panel groups by file, not by chunk.
-function TopFilesPanel({ chunkData }) {
-  if (!chunkData || chunkData.chunks.length === 0) return null;
-
-  const byFile = new Map();
-  for (const c of chunkData.chunks) {
-    const entry = byFile.get(c.file_path) || { path: c.file_path, candidates: 0, used: 0, scoreSum: 0, scoreCount: 0 };
-    entry.candidates += c.candidate_count;
-    entry.used += c.used_count;
-    if (c.avg_rerank_score != null) {
-      entry.scoreSum += c.avg_rerank_score;
-      entry.scoreCount += 1;
-    }
-    byFile.set(c.file_path, entry);
-  }
-  const files = [...byFile.values()]
-    .map((f) => ({ ...f, score: f.scoreCount ? f.scoreSum / f.scoreCount : null }))
-    .sort((a, b) => b.candidates - a.candidates)
-    .slice(0, 8);
-  const maxCandidates = Math.max(...files.map((f) => f.candidates), 1);
-
-  return (
-    <div className="rag-insight-panel" style={{ marginBottom: 16 }}>
-      <div className="rag-insight-panel__title">Most retrieved files</div>
-      <p className="rag-hint" style={{ margin: "-8px 0 12px" }}>
-        Grey shows chunks retrieved as candidates, green shows chunks that made the final prompt.
-      </p>
-      <div className="rag-topfiles">
-        {files.map((f) => (
-          <div className="rag-topfiles__row" key={f.path}>
-            <span className="rag-mono rag-topfiles__path">{f.path}</span>
-            <span className="rag-topfiles__track">
-              <span className="rag-topfiles__fill rag-topfiles__fill--candidates" style={{ width: `${(f.candidates / maxCandidates) * 100}%` }} />
-              <span className="rag-topfiles__fill rag-topfiles__fill--used" style={{ width: `${(f.used / maxCandidates) * 100}%` }} />
-            </span>
-            <span className="rag-mono rag-topfiles__count">{f.used}/{f.candidates}</span>
-            <span className="rag-mono rag-topfiles__score">{f.score != null ? f.score.toFixed(2) : "—"}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export function SpaceInsightsView({ ctl }) {
-  const { spaceData, chunkData, error, openChat, range, setDateRange } = ctl;
-  if (error) return <p className="rag-error" style={{ margin: 24 }}>{error}</p>;
-  if (!spaceData) return <p className="rag-hint" style={{ margin: 24 }}>Loading…</p>;
-
-  const rangeStartLabel = fmtDateShort(spaceData.range_start);
-  const rangeEndLabel = fmtDateShort(spaceData.range_end);
-  const faithfulVals = spaceData.faithfulness_by_day.map((d) => d.faithful_rate).filter((v) => v != null);
-  const faithfulAvg = avg(faithfulVals);
-
-  return (
-    <div className="rag-insights">
-      <p className="rag-hint" style={{ margin: "0 0 16px" }}>This space's retrieval pipeline, aggregated.</p>
-      <DateRangePicker
-        range={range} minDate={spaceData.range_min_date} maxDate={spaceData.range_max_date}
-        dayCount={spaceData.range_day_count} onChange={setDateRange}
-      />
-      <div className="rag-insight-cards">
-        <KpiCard
-          label="Cache hit rate" value={fmtPct(spaceData.cache_hit_rate)} color="var(--accent2)"
-          series={spaceData.cache_hit_by_day.map((d) => d.hit_rate)}
-        />
-        <KpiCard
-          label="Avg total latency" value={fmtMs(spaceData.avg_latency_ms)} color="var(--accent)"
-          series={spaceData.latency_by_day.map((d) => d.avg_ms)}
-        />
-        <KpiCard
-          label="Tokens / day" value={Math.round(avg(spaceData.tokens_by_day.map((d) => d.prompt_tokens + d.completion_tokens))).toLocaleString()}
-          color="var(--doc)" series={spaceData.tokens_by_day.map((d) => d.prompt_tokens + d.completion_tokens)}
-        />
-        <KpiCard
-          label="Decomposition rate" value={fmtPct(spaceData.decomposition_rate)} color="var(--accent)"
-          series={spaceData.decomposition_by_day.map((d) => d.rate)}
-        />
-      </div>
-      <div className="rag-insight-row">
-        <GateOutcomeTrend
-          gateOutcomes={spaceData.gate_outcomes} gateOutcomesByDay={spaceData.gate_outcomes_by_day}
-          rangeDayCount={spaceData.range_day_count} rangeStartLabel={rangeStartLabel} rangeEndLabel={rangeEndLabel}
-        />
-        <StageLatencyPanel stageLatency={spaceData.stage_latency} />
-      </div>
-      <div className="rag-insight-row rag-insight-row--token">
-        <TokenUsageTrend
-          tokensByDay={spaceData.tokens_by_day} rangeDayCount={spaceData.range_day_count}
-          rangeStartLabel={rangeStartLabel} rangeEndLabel={rangeEndLabel}
-        />
-        <GaugeCard
-          label="Cache hit rate" valuePct={spaceData.cache_hit_rate} color="var(--accent2)" softColor="var(--accent2-soft)"
-          byDay={spaceData.cache_hit_by_day} field="hit_rate" note={`avg over ${spaceData.range_day_count} days`}
-          noDataLabel="No questions this day"
-        />
-        <GaugeCard
-          label="Faithfulness rate" valuePct={faithfulAvg} color="var(--doc)" softColor="var(--doc-soft)"
-          byDay={spaceData.faithfulness_by_day} field="faithful_rate" note="fully-supported claims"
-          noDataLabel="No answers with claims to check"
-        />
-      </div>
-      <ChatsTable chats={spaceData.chats} onSelect={openChat} />
-      <TopFilesPanel chunkData={chunkData} />
-      <ChunkExplorer chunkData={chunkData} />
-    </div>
-  );
-}
-
-export function ChatInsightsView({ ctl }) {
-  const { chatData, error, openQuestion, loadingTraceId } = ctl;
-  const [filter, setFilter] = useState("");
-  const [outcomeFilter, setOutcomeFilter] = useState("all");
-
-  if (error) return <p className="rag-error" style={{ margin: 24 }}>{error}</p>;
-  if (!chatData) return <p className="rag-hint" style={{ margin: 24 }}>Loading…</p>;
-
-  const filtered = chatData.questions.filter((q) => {
-    if (filter.trim() && !q.question.toLowerCase().includes(filter.trim().toLowerCase())) return false;
-    if (outcomeFilter === "all") return true;
-    // gate_outcome is preserved correctly through a cache hit (the backend copies the
-    // ORIGINAL run's real outcome, sufficiency included) — no special-casing needed.
-    return q.gate_outcome === outcomeFilter;
-  });
-
-  return (
-    <div className="rag-insights">
-      <div className="rag-insight-cards" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
-        <StatCard label="Questions" value={chatData.question_count} />
-        <StatCard label="Cache hit rate" value={fmtPct(chatData.cache_hit_rate)} />
-        <StatCard label="Avg latency" value={fmtMs(chatData.avg_latency_ms)} />
-      </div>
-      <div style={{ display: "flex", gap: 8, margin: "16px 0 14px", flexWrap: "wrap" }}>
-        <input
-          className="rag-input" style={{ width: 240 }} placeholder="Filter questions…"
-          value={filter} onChange={(e) => setFilter(e.target.value)}
-        />
-        {["all", "answered", "partial", "no-match", "wide-fallback"].map((k) => (
-          <button
-            key={k}
-            className={cls("rag-filter-btn", outcomeFilter === k && "rag-filter-btn--active")}
-            onClick={() => setOutcomeFilter(k)}
-          >
-            {k === "all" ? "All" : GATE_LABEL[k]}
+          <button type="button" className="rag-pill-btn rag-pill-btn--ghost rag-pill-btn--lg rag-toolbar__end" onClick={onOpenTraces}>
+            <Icon name="trace" size={16} />Open traces
           </button>
-        ))}
-      </div>
-      <div className="rag-insight-table">
-        <div className="rag-insight-table__head" style={{ gridTemplateColumns: "70px minmax(180px,2fr) 92px 56px 55px 60px 100px 90px 14px" }}>
-          <span>Time</span><span>Question</span><span>Gate</span><span>Cache</span><span>Chunks</span><span>Latency</span><span>Tokens (in/out)</span><span>Model</span><span />
         </div>
-        {filtered.length === 0 && <p className="rag-hint" style={{ padding: 16 }}>No questions match this filter.</p>}
-        {filtered.map((q) => (
-          <div
-            key={q.message_id}
-            className="rag-insight-table__row"
-            style={{ gridTemplateColumns: "70px minmax(180px,2fr) 92px 56px 55px 60px 100px 90px 14px" }}
-            onClick={() => openQuestion(q)}
-          >
-            <span className="rag-dim">{new Date(q.asked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-            <span className="rag-insight-table__truncate">{loadingTraceId === q.message_id ? "Loading…" : q.question}</span>
-            <span className={cls("rag-tag", `rag-tag--${GATE_TONE[q.gate_outcome]}`)}>
-              {GATE_LABEL[q.gate_outcome]}
-            </span>
-            <span className={q.cache_hit ? "rag-dim" : "rag-dim"} style={{ fontWeight: 600, color: q.cache_hit ? "var(--accent2-ink)" : undefined }}>
-              {q.cache_hit ? "Hit" : "Miss"}
-            </span>
-            <span className="rag-mono">{q.cache_hit ? "—" : q.chunk_count}</span>
-            <span className="rag-mono">{fmtMs(q.latency_ms)}</span>
-            <span className="rag-mono">{q.tokens.prompt_tokens.toLocaleString()} / {q.tokens.completion_tokens.toLocaleString()}</span>
-            <span className="rag-mono rag-insight-table__model">{q.model}</span>
-            <span className="rag-dim">›</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export function InsightsMain({ spaceId, spaceName, ctl }) {
-  const { chatId, chatData, trace, setTrace, backToSpace } = ctl;
-  const [subTab, setSubTab] = useState("overview"); // "overview" | "connectors" — space-level only
-
-  return (
-    <div className="rag-insights-shell">
-      <div className="rag-insights-breadcrumb">
-        <button className={cls("rag-breadcrumb__link", !chatId && "rag-breadcrumb__link--current")} onClick={backToSpace}>
-          {spaceName} Insights
-        </button>
-        {chatId && (
-          <>
-            <span className="rag-breadcrumb__sep">›</span>
-            <span className="rag-breadcrumb__current">{chatData?.title || "…"}</span>
-          </>
-        )}
-        {!chatId && (
-          <div className="rag-tabs" style={{ marginLeft: "auto" }}>
-            <button className={cls("rag-tabs__btn", subTab === "overview" && "rag-tabs__btn--active")} onClick={() => setSubTab("overview")}>
-              Overview
-            </button>
-            <button className={cls("rag-tabs__btn", subTab === "connectors" && "rag-tabs__btn--active")} onClick={() => setSubTab("connectors")}>
-              Connectors
-            </button>
-          </div>
-        )}
-      </div>
-      <div className="rag-insights-scroll">
-        {chatId ? (
-          <ChatInsightsView ctl={ctl} />
-        ) : subTab === "connectors" ? (
-          <ConnectorsPanel spaceId={spaceId} />
-        ) : (
-          <SpaceInsightsView ctl={ctl} />
-        )}
-      </div>
-      {trace && (
-        <PipelineOverlay mode="query" data={trace} title={trace.question} onClose={() => setTrace(null)} />
       )}
+
+      {error ? (
+        <p className="rag-error">{error}</p>
+      ) : chatId ? (
+        <ChatDrilldown ctl={ctl} />
+      ) : sub === "connectors" ? (
+        <ConnectorsPanel spaceId={spaceId} />
+      ) : !spaceData ? (
+        <p className="rag-hint rag-loading">Loading insights…</p>
+      ) : (
+        <SpaceOverview ctl={ctl} onOpenTraces={onOpenTraces} />
+      )}
+
+      {trace && <PipelineOverlay mode="query" data={trace} title={trace.question} onClose={() => setTrace(null)} />}
     </div>
   );
 }

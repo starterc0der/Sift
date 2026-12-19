@@ -148,6 +148,9 @@ single repo:
   token/faithfulness metrics over a date range, a per-chat question
   breakdown down to the individual pipeline trace, and a per-user activity
   view for token/question/cache stats across every space they've used.
+- **Trace debugger** (admin-only): every chat → its questions → each LLM
+  call with the exact messages sent and the reply, per-step timings, and
+  the retrieval stages behind the answer.
 - **Claim-level faithfulness checking**, computed after generation rather
   than self-reported by the model: every factual claim in an answer —
   including a live-data table's numeric readings, not just its prose — is
@@ -436,7 +439,7 @@ A React frontend (`frontend/`) with two audiences:
   Admins get a Users page (roles, space assignment) and an Insights
   dashboard (per-space and per-user retrieval/cache/latency/token/
   faithfulness metrics over a date range, drilling down to individual chats
-  and questions).
+  and questions), plus a Traces page showing every LLM call behind an answer.
 - **The pipeline visualizer** — reached from a question's trace — walks
   through retrieval stage by stage (embed → route → hybrid search → rerank
   → compress → final prompt → claim-level citations, or the live-data/report

@@ -307,6 +307,9 @@ def space_insights(space_id: str, start: str | None = None, end: str | None = No
         "latency_by_day": _latency_by_day(daily),
         "decomposition_by_day": _decomposition_by_day(daily),
         "stage_latency": stage_latency,
+        # Raw UTC timestamps, not pre-bucketed: the "questions by time" heatmap bins them by
+        # the viewer's local weekday/hour, which only the browser knows.
+        "asked_at": [m["created_at"] for m in messages],
         "chats": chat_rows,
         "range_start": range_start,
         "range_end": range_end,

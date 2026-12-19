@@ -20,6 +20,7 @@ from src.auth import assert_space_access, current_user
 from src.cancellation import Cancelled, reset_canceller, set_canceller
 from src.config import settings
 from src.db import connect, new_id, now
+from src.llm_client import record_llm_calls
 
 logger = logging.getLogger(__name__)
 
@@ -393,6 +394,8 @@ async def _send_message_events(
 
 
 async def _run_turn(chat_id: str, space_id: str, raw_question: str, user_id: str) -> AsyncIterator[bytes]:
+    # Every LLM call below (memory, route, rewrite, compress, answer, ...) lands here, saved in the trace.
+    llm_calls = record_llm_calls()
     # Loaded before the insert below, so the question being asked right now isn't
     # duplicated into its own history.
     history = await run_in_threadpool(_load_history, chat_id, settings.history_turns)
@@ -419,6 +422,7 @@ async def _run_turn(chat_id: str, space_id: str, raw_question: str, user_id: str
             "question": raw_question,
             "history": [{"role": role, "content": text} for role, text in history],
             "answer_text": content,
+            "llm_calls": llm_calls,
         })
         assistant_id = _insert_message(chat_id, "assistant", content, user_id=user_id, trace=meta_trace)
         _touch_chat(chat_id)
@@ -454,6 +458,7 @@ async def _run_turn(chat_id: str, space_id: str, raw_question: str, user_id: str
             cached_trace = json.loads(cached["trace"]) if cached["trace"] else {}
             cached_trace["timings"] = {"cache": cache_ms}
             cached_trace["tokens"] = {}
+            cached_trace["llm_calls"] = llm_calls
             assistant_id = _insert_message(
                 chat_id, "assistant", cached["content"], user_id=user_id,
                 cache_hit=True, cached_from=cached["id"], trace=json.dumps(cached_trace),
@@ -482,6 +487,7 @@ async def _run_turn(chat_id: str, space_id: str, raw_question: str, user_id: str
     if cache_ms is not None:
         trace.timings["cache"] = cache_ms
     trace_dict = asdict(trace)
+    trace_dict["llm_calls"] = llm_calls
     answer = trace_dict.get("answer") or {}
     chart = answer.get("chart")
     table = answer.get("table")

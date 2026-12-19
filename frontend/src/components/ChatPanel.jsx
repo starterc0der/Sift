@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createChat, deleteChat, listChats, listMessages, sendMessage } from "../api.js";
 import { cls, ConfirmDialog } from "./RagAtoms.jsx";
+import { Icon } from "./Ui.jsx";
 import { ChartTableToggle } from "./ChartTableToggle.jsx";
 
 // **bold** and `code` spans only — not a full markdown parser, just the two things the
@@ -63,10 +64,21 @@ function MessageText({ text }) {
   return <>{blocks}</>;
 }
 
+function AnswerHead({ cacheHit }) {
+  return (
+    <div className="rag-answer-head">
+      <span className="rag-answer-head__mark">S</span>
+      <span className="rag-answer-head__name">Sift answer</span>
+      {cacheHit ? <span className="rag-chip rag-chip--doc">cached</span> : null}
+    </div>
+  );
+}
+
 function MessageBubble({ message }) {
   const isUser = message.role === "user";
   return (
     <div className={cls("rag-bubble", isUser ? "rag-bubble--user" : "rag-bubble--assistant")}>
+      {!isUser && <AnswerHead cacheHit={message.cache_hit} />}
       <MessageText text={message.content} />
       {(message.chart || message.table) && <ChartTableToggle chart={message.chart} table={message.table} />}
     </div>
@@ -180,28 +192,29 @@ export function useChatController(spaceId) {
 export function ChatSidebar({ chats, activeChatId, setActiveChatId, handleNewChat, deleteChatId, setDeleteChatId, confirmDeleteChat }) {
   return (
     <>
-      <button className="rag-chat__new-btn" onClick={handleNewChat}>
-        <span style={{ fontSize: 15, lineHeight: 1 }}>+</span> New chat
+      <button type="button" className="rag-pill-btn rag-pill-btn--block" onClick={handleNewChat}>
+        <Icon name="plus" size={16} stroke={2} />New chat
       </button>
       <div className="rag-chat__list">
         {chats === null ? (
-          <p className="rag-hint" style={{ padding: "8px 4px" }}>Loading…</p>
+          <p className="rag-hint rag-loading">Loading chats…</p>
+        ) : chats.length === 0 ? (
+          <p className="rag-hint">No chats yet.</p>
         ) : (
           chats.map((c) => (
             <div
-              key={c.id}
+              key={c.id} role="button" tabIndex={0}
               className={cls("rag-chat__item", c.id === activeChatId && "rag-chat__item--active")}
               onClick={() => setActiveChatId(c.id)}
+              onKeyDown={(e) => e.key === "Enter" && setActiveChatId(c.id)}
             >
+              <span className="rag-chat__dot" />
               <span className="rag-chat__item-title">{c.title}</span>
               <button
-                className="rag-icon-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setDeleteChatId(c.id);
-                }}
+                type="button" className="rag-x-btn rag-x-btn--sm" aria-label="Delete chat"
+                onClick={(e) => { e.stopPropagation(); setDeleteChatId(c.id); }}
               >
-                ×
+                <Icon name="x" size={14} stroke={2} />
               </button>
             </div>
           ))
@@ -225,37 +238,43 @@ export function ChatMain({ messages, sending, streamingText, error, input, setIn
     <div className="rag-chat__main">
       <div className="rag-chat__messages-viewport" ref={scrollRef}>
         <div className="rag-chat__messages">
-          {messages.length === 0 && <p className="rag-hint">Ask a question about this space's sources.</p>}
+          {messages.length === 0 && !sending && (
+            <div className="rag-chat__empty">
+              <span className="rag-answer-head__mark">S</span>
+              <p>Ask a question about this space's sources.</p>
+            </div>
+          )}
           {messages.map((m) => (
             <MessageBubble key={m.id} message={m} />
           ))}
           {sending && (
-            streamingText ? (
-              <div className="rag-bubble rag-bubble--assistant">
-                <MessageText text={streamingText} />
-              </div>
-            ) : (
-              <div className="rag-bubble rag-bubble--assistant rag-bubble--thinking">Thinking…</div>
-            )
+            <div className="rag-bubble rag-bubble--assistant">
+              <AnswerHead />
+              {streamingText ? (
+                <div className="rag-streaming"><MessageText text={streamingText} /></div>
+              ) : (
+                <span className="rag-thinking" aria-label="Thinking"><i /><i /><i /></span>
+              )}
+            </div>
           )}
         </div>
       </div>
       {error && <p className="rag-error">{error}</p>}
-      <form className="rag-chat__composer" onSubmit={handleSend}>
-        <input
-          className="rag-input"
-          placeholder="Ask a question…"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          disabled={sending}
+      <form className="rag-composer" onSubmit={handleSend}>
+        <textarea
+          rows={2} aria-label="Ask a question" placeholder="Ask a question…"
+          value={input} onChange={(e) => setInput(e.target.value)} disabled={sending}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(e); }
+          }}
         />
         {sending ? (
-          <button className="rag-btn rag-btn--ghost" type="button" onClick={handleStop}>
-            Stop
+          <button className="rag-pill-btn rag-pill-btn--ghost" type="button" onClick={handleStop}>
+            <Icon name="stop" size={14} stroke={2.2} />Stop
           </button>
         ) : (
-          <button className="rag-btn" type="submit" disabled={!input.trim()}>
-            Send
+          <button className="rag-pill-btn rag-pill-btn--send" type="submit" disabled={!input.trim()}>
+            Send<Icon name="arrowRight" size={16} stroke={2} />
           </button>
         )}
       </form>
