@@ -60,7 +60,7 @@ def _space_row(space_id: str) -> dict[str, object]:
     with connect(settings.db_path) as conn:
         row = conn.execute("SELECT * FROM spaces WHERE id=?", (space_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"No space {space_id!r}")
+        raise HTTPException(status_code=404, detail="This space no longer exists. It may have been deleted.")
     return dict(row)
 
 
@@ -156,7 +156,7 @@ def _get_source_row(source_id: str) -> dict[str, object]:
     with connect(settings.db_path) as conn:
         row = conn.execute("SELECT * FROM sources WHERE id=?", (source_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"No source {source_id!r}")
+        raise HTTPException(status_code=404, detail="This source no longer exists. It may have been deleted.")
     return dict(row)
 
 

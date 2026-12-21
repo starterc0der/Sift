@@ -25,7 +25,7 @@ def _user_row(user_id: str) -> dict:
     with connect(settings.db_path) as conn:
         row = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"No user {user_id!r}")
+        raise HTTPException(status_code=404, detail="This user no longer exists. They may have been removed.")
     return dict(row)
 
 
@@ -79,7 +79,7 @@ def assign_space(user_id: str, space_id: str) -> dict[str, str]:
     with connect(settings.db_path) as conn:
         space = conn.execute("SELECT id FROM spaces WHERE id=?", (space_id,)).fetchone()
         if space is None:
-            raise HTTPException(status_code=404, detail=f"No space {space_id!r}")
+            raise HTTPException(status_code=404, detail="This space no longer exists. It may have been deleted.")
         conn.execute(
             "INSERT OR IGNORE INTO space_members (space_id, user_id, created_at) VALUES (?, ?, ?)",
             (space_id, user_id, now()),

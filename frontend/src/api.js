@@ -4,7 +4,11 @@ async function request(path, options) {
   const res = await fetch(`${API_BASE}${path}`, { credentials: "include", ...options });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`${path} failed (${res.status}): ${text}`);
+    let detail;
+    try { detail = JSON.parse(text).detail; } catch { /* not JSON */ }
+    // FastAPI validation errors are a list of {msg}; plain HTTPExceptions are a string
+    if (Array.isArray(detail)) detail = detail.map((d) => d.msg).join("; ");
+    throw new Error(typeof detail === "string" ? detail : `${path} failed (${res.status}): ${text}`);
   }
   return res.json();
 }

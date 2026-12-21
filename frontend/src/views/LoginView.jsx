@@ -26,7 +26,7 @@ export function LoginView({ onAuthed }) {
       const user = isSignup ? await signup({ email, name, password }) : await login({ email, password });
       onAuthed(user);
     } catch (err) {
-      setError(err.message.replace(/^\/auth\/\w+ failed \(\d+\): /, ""));
+      setError(err.message);
     } finally {
       setBusy(false);
     }
@@ -35,11 +35,9 @@ export function LoginView({ onAuthed }) {
   return (
     <div className="rag-landing">
       <div className="rag-landing__hero">
-        <span className="rag-landing__dotgrid" />
-        <span className="rag-landing__ring" />
 
         <div className="rag-landing__brand">
-          <BrandMark size={44} />
+          <BrandMark size={44} inverse />
           <div>
             <div className="rag-landing__title">Sift</div>
             <div className="rag-landing__tagline">Q&amp;A over your knowledge</div>
@@ -85,7 +83,7 @@ export function LoginView({ onAuthed }) {
             </button>
           </div>
 
-          <div className="rag-landing-card__heading">{isSignup ? "Create your account" : "Welcome back"}</div>
+          <div className="rag-landing-card__heading">{isSignup ? "Create your account" : "Log in to Sift"}</div>
           <div className="rag-landing-card__subheading">
             {isSignup ? "Start asking questions about any codebase in minutes." : "Log in to keep exploring your repos."}
           </div>

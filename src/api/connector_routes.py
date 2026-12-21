@@ -58,7 +58,7 @@ def _connector_row(connector_id: str) -> dict[str, object]:
             f"SELECT {_PUBLIC_COLUMNS} FROM connectors WHERE id=?", (connector_id,)
         ).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"No connector {connector_id!r}")
+        raise HTTPException(status_code=404, detail="This connector no longer exists. It may have been deleted.")
     return dict(row)
 
 

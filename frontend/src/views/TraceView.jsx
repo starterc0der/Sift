@@ -4,7 +4,6 @@ import { cls, RagTag, timeAgo } from "../components/RagAtoms.jsx";
 import { CountUp, Icon, PageHead } from "../components/Ui.jsx";
 import { BarLegend, BarRow, fmtMs } from "./InsightsView.jsx";
 import { RetrievalSections, retrievalStagesFor } from "./RetrievalView.jsx";
-import { Rings } from "./SpacesView.jsx";
 
 // Admin dashboard: every chat (session) -> its questions in order -> one question's full
 // trace: each LLM call with the exact messages it was sent and what it replied, the history,
@@ -98,7 +97,6 @@ function TraceDetail({ turn, index }) {
   return (
     <div className="rag-trace__detail rag-stagger" key={turn.question.id}>
       <header className="rag-card rag-card--dark rag-trace__hero">
-        <Rings />
         <div className="rag-trace__hero-q">
           <span className="rag-qbadge rag-qbadge--white">Q{index + 1}</span>
           <h2>{turn.question.content}</h2>
@@ -230,16 +228,17 @@ export function TraceView() {
 
   return (
     <div className="rag-page">
-      <PageHead title="Trace debugger" sub="Every question, step, and LLM call behind an answer." />
-      <div className="rag-trace">
-        <aside className="rag-card rag-card--pad rag-trace__col">
+      <PageHead title="Trace debugger" sub="Every question, step, and LLM call behind an answer" />
+      {/* two steps: pick a session full width, then questions beside the trace */}
+      {!sessionId ? (
+        <section className="rag-card rag-card--pad rag-trace__sessions">
           <div className="rag-trace__col-head">
             <span>Sessions</span>
             {sessions && <span className="rag-count-pill rag-count-pill--sm">{sessions.length}</span>}
           </div>
           <label className="rag-search rag-search--block">
             <Icon name="search" size={15} />
-            <input type="search" aria-label="Search sessions" placeholder="Search chat, space, user…" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <input type="search" aria-label="Search sessions" placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
           </label>
           <div className="rag-trace__list">
             {error && <p className="rag-error">{error}</p>}
@@ -258,13 +257,20 @@ export function TraceView() {
               </button>
             ))}
           </div>
-        </aside>
-
+        </section>
+      ) : (
+      <>
+      <nav className="rag-crumbs" aria-label="Breadcrumb">
+        <button type="button" className="rag-text-btn" onClick={() => setSessionId(null)}>
+          <Icon name="arrowLeft" size={14} />All sessions
+        </button>
+        <Icon name="chevronRight" size={14} />
+        <span className="rag-strong">{sessions?.find((s) => s.id === sessionId)?.title || "Session"}</span>
+      </nav>
+      <div className="rag-trace">
         <section aria-label="Session questions" className="rag-card rag-card--pad rag-trace__col">
           <div className="rag-eyebrow">Questions{turns ? ` (${turns.length})` : ""}</div>
-          {!sessionId ? (
-            <p className="rag-hint">Pick a session.</p>
-          ) : turns === null ? (
+          {turns === null ? (
             <p className="rag-hint rag-loading">Loading questions…</p>
           ) : turns.length === 0 ? (
             <p className="rag-hint">No questions in this session.</p>
@@ -293,11 +299,13 @@ export function TraceView() {
           ) : (
             <div className="rag-card rag-card--pad rag-trace__empty">
               <Icon name="trace" size={28} />
-              <p>{sessionId ? "Click a question to see every step." : "Pick a session to start."}</p>
+              <p>Click a question to see every step</p>
             </div>
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

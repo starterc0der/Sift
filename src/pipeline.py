@@ -606,6 +606,19 @@ class Pipeline:
             return []
         return self.chunk_index.fetch_by_sources(space_id, source_ids)
 
+    @staticmethod
+    def _top_routed_source_ids(routed: list[tuple[str, str, float]]) -> list[str]:
+        """Only the top-scoring source(s), not every source with even one weak match —
+        routed is score-descending, so routed[0] is the best."""
+        if not routed:
+            return []
+        top_score = routed[0][2]
+        return list(dict.fromkeys(source_id for _fp, source_id, score in routed if score == top_score))
+
+    @staticmethod
+    def _token_estimate(chunks: list[CodeChunk]) -> int:
+        return sum(len(c.embeddable_text) for c in chunks) // Tokenizer.CHARS_PER_TOKEN
+
     def _too_large_message(self, file_count: int, token_estimate: int) -> str:
         return (
             f"Answering that would need the full content of {file_count} file(s) "
@@ -829,7 +842,16 @@ class Pipeline:
         done("2/6 route", "route", f"{len(routed)} files shortlisted")
 
         if skip_hybrid_rerank:
-            return _CandidateState(query_vector, routed, [], [], timings=timings)
+            wide_tokens = self._token_estimate(
+                self._wide_fallback_chunks(space_id, self._top_routed_source_ids(routed))
+            )
+            if wide_tokens <= self.settings.wide_answer_max_tokens:
+                return _CandidateState(query_vector, routed, [], [], timings=timings)
+            # A whole book can't go wide, so "broad" would only end in a refusal: search instead.
+            logger.info(
+                "  [2/6 route] broad, but the routed source (~%d tokens) is over the %d token "
+                "budget — searching chunks instead", wide_tokens, self.settings.wide_answer_max_tokens,
+            )
 
         scored_candidates = self.hybrid_search.search_scored(
             question, space_id, file_paths, self.settings.hybrid_candidate_k,
@@ -948,14 +970,7 @@ class Pipeline:
         sources, a razor-thin routing-score gap can send wide-fallback after the wrong
         (huge) source, blowing the token budget for a question that never needed it."""
         wants_tool_answer = wants_live_data or wants_report
-        # Only the top-scoring source(s), not every source with even one weak match —
-        # candidate.routed is score-descending, so routed[0] is the best.
-        routed_source_ids: list[str] = []
-        if candidate.routed:
-            top_score = candidate.routed[0][2]
-            routed_source_ids = list(dict.fromkeys(
-                source_id for _fp, source_id, score in candidate.routed if score == top_score
-            ))
+        routed_source_ids = self._top_routed_source_ids(candidate.routed)
 
         check()
         timings: dict[str, float] = dict(candidate.timings)
@@ -1019,6 +1034,15 @@ class Pipeline:
             _add_usage(tokens, self.bulk_llm.last_usage)
             if is_broad:
                 wide_fallback, wide_reason = True, "classified as a broad-coverage question"
+        wide_chunks: list[CodeChunk] = []
+        if wide_fallback and reranked_chunks:
+            wide_chunks = self._wide_fallback_chunks(space_id, routed_source_ids)
+            if self._token_estimate(wide_chunks) > self.settings.wide_answer_max_tokens:
+                logger.info(
+                    "  [5/6 compress] would go wide (%s) but the source is over the token "
+                    "budget — answering from the best-matching chunks instead", wide_reason,
+                )
+                wide_fallback, wide_reason = False, ""
         timings["gate"] = (time.monotonic() - gate_started) * 1000
 
         if not wide_fallback:
@@ -1050,11 +1074,9 @@ class Pipeline:
         else:
             # Skip compression — there's nothing to trim to, we want everything — and
             # gate only on total size, since sending it all is the point.
-            wide_chunks = self._wide_fallback_chunks(space_id, routed_source_ids)
+            wide_chunks = wide_chunks or self._wide_fallback_chunks(space_id, routed_source_ids)
             wide_file_count = len({c.file_path for c in wide_chunks})
-            token_estimate = (
-                sum(len(c.embeddable_text) for c in wide_chunks) // Tokenizer.CHARS_PER_TOKEN
-            )
+            token_estimate = self._token_estimate(wide_chunks)
             if wide_chunks and token_estimate <= self.settings.wide_answer_max_tokens:
                 logger.info(
                     "  [5/6 compress] going wide (%s) — sending %d source(s), "

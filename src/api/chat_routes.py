@@ -36,7 +36,7 @@ def _get_chat_row(chat_id: str) -> dict[str, object]:
     with connect(settings.db_path) as conn:
         row = conn.execute("SELECT * FROM chats WHERE id=?", (chat_id,)).fetchone()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"No chat {chat_id!r}")
+        raise HTTPException(status_code=404, detail="This chat no longer exists. It may have been deleted.")
     return dict(row)
 
 

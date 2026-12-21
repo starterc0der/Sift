@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { cls } from "./RagAtoms.jsx";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { cls, tint } from "./RagAtoms.jsx";
+import { flushSync } from "react-dom";
+import { listSpaces } from "../api.js";
 
 // Lucide-style strokes, inlined so they follow currentColor (and so no icon dependency).
 const PATHS = {
@@ -20,6 +22,9 @@ const PATHS = {
   stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
   chevronRight: <path d="m9 18 6-6-6-6" />,
   chevronDown: <path d="m6 9 6 6 6-6" />,
+  check: <path d="M20 6 9 17l-5-5" />,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" /></>,
+  moon: <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />,
   file: <><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" /><polyline points="14 2 14 8 20 8" /></>,
 };
 
@@ -34,13 +39,20 @@ export function Icon({ name, size = 18, stroke = 1.9, className }) {
   );
 }
 
-export function BrandMark({ size = 42 }) {
+// Sift mark: rows of sources (5, 3, 1 dots) narrowing to one answer. inverse = white tile.
+const MARK_DOTS = [
+  ...[8, 16, 24, 32, 40].map((cx) => [cx, 14, 2.7, 0.4]),
+  ...[16, 24, 32].map((cx) => [cx, 24, 3.4, 0.72]),
+  [24, 34, 4.6, 1],
+];
+
+export function BrandMark({ size = 42, inverse = false }) {
+  const [tile, dot] = inverse ? ["#FFFFFF", "#141414"] : ["var(--solid)", "var(--on-solid)"];
   return (
-    <span className="rag-brandmark" style={{ width: size, height: size }}>
-      <svg width={size * 0.52} height={size * 0.52} viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-        <path d="M4 6h16" /><path d="M7 12h10" /><path d="M10.5 18h3" />
-      </svg>
-    </span>
+    <svg className="rag-brandmark" width={size} height={size} viewBox="0 0 48 48" role="img" aria-label="Sift">
+      <rect width="48" height="48" rx="14" fill={tile} />
+      {MARK_DOTS.map(([cx, cy, r, o]) => <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r={r} fill={dot} fillOpacity={o} />)}
+    </svg>
   );
 }
 
@@ -82,7 +94,7 @@ const NUM_RE = /^([^\d-]*)(-?[\d,]*\.?\d+)(.*)$/s;
 
 // Animates the leading number of an already-formatted value ("38.4%", "1.42s", "2,140")
 // from where it was to where it is, keeping the prefix/suffix and decimals as given.
-export function CountUp({ value }) {
+export function CountUp({ value, duration = 900 }) {
   const text = String(value);
   const m = text.match(NUM_RE);
   const target = m ? parseFloat(m[2].replace(/,/g, "")) : null;
@@ -95,21 +107,99 @@ export function CountUp({ value }) {
     const start = performance.now();
     let raf;
     const tick = (now) => {
-      const t = Math.min(1, (now - start) / 900);
+      const t = Math.min(1, (now - start) / duration);
       const v = from + (target - from) * (1 - Math.pow(1 - t, 3));
       setShown(v);
+      fromRef.current = v; // a new target mid-count continues from here instead of jumping back
       if (t < 1) raf = requestAnimationFrame(tick);
-      else fromRef.current = target;
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [target]);
+  }, [target, duration]);
 
   if (!m) return text;
   const decimals = (m[2].split(".")[1] || "").length;
   const num = shown.toFixed(decimals);
-  const formatted = m[2].includes(",") ? Number(num).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) : num;
+  // thousands separators while counting too, not only when the end value has them (4,350 → 0)
+  const grouped = m[2].includes(",") || (decimals === 0 && Math.abs(shown) >= 1000);
+  const formatted = grouped ? Number(num).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) : num;
   return `${m[1]}${formatted}${m[3]}`;
+}
+
+// Which space a per-space page (Chat, Sources, Insights) is showing; switching keeps the page.
+export function SpacePicker({ spaceId, onChange }) {
+  const [spaces, setSpaces] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0); // keyboard-highlighted option while open
+  const rootRef = useRef(null);
+  const listId = useId();
+
+  useEffect(() => {
+    listSpaces()
+      .then((d) => {
+        setSpaces(d.spaces);
+        // the shown space was deleted (e.g. in another tab): fall back to one that exists
+        if (d.spaces.length && !d.spaces.some((s) => s.id === spaceId)) onChange(d.spaces[0].id);
+      })
+      .catch(() => setSpaces([]));
+  }, [spaceId, onChange]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e) => { if (!rootRef.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
+
+  const current = spaces.find((s) => s.id === spaceId);
+  const show = () => { setActive(Math.max(0, spaces.findIndex((s) => s.id === spaceId))); setOpen(true); };
+  const pick = (s) => { setOpen(false); if (s.id !== spaceId) onChange(s.id); };
+
+  function onKeyDown(e) {
+    if (!open) {
+      if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) { e.preventDefault(); show(); }
+      return;
+    }
+    if (e.key === "Escape") { e.preventDefault(); setOpen(false); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => Math.min(spaces.length - 1, i + 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => Math.max(0, i - 1)); }
+    else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (spaces[active]) pick(spaces[active]); }
+    else if (e.key === "Tab") setOpen(false);
+  }
+
+  return (
+    <div className="rag-space-picker" ref={rootRef}>
+      <button
+        type="button" className={cls("rag-space-picker__btn", open && "rag-space-picker__btn--open")}
+        aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
+        aria-activedescendant={open && spaces[active] ? `${listId}-${active}` : undefined}
+        onClick={() => (open ? setOpen(false) : show())} onKeyDown={onKeyDown}
+      >
+        <span className="rag-space-picker__label">Space</span>
+        {current && <span className="rag-space-picker__badge" style={tint(current.color)}>{current.name.trim().charAt(0).toUpperCase()}</span>}
+        <span className="rag-space-picker__name">{current?.name || "…"}</span>
+        <Icon name="chevronDown" size={16} className="rag-space-picker__chev" />
+      </button>
+      {open && (
+        <ul className="rag-space-picker__menu" role="listbox" id={listId} aria-label="Space">
+          {spaces.map((s, i) => (
+            <li
+              key={s.id} id={`${listId}-${i}`} role="option" aria-selected={s.id === spaceId}
+              className={cls("rag-space-picker__opt", i === active && "rag-space-picker__opt--active")}
+              onMouseEnter={() => setActive(i)} onClick={() => pick(s)}
+            >
+              <span className="rag-space-picker__badge" style={tint(s.color)}>{s.name.trim().charAt(0).toUpperCase()}</span>
+              <span className="rag-space-picker__opt-text">
+                <span className="rag-space-picker__opt-name">{s.name}</span>
+                <span className="rag-space-picker__opt-meta">{s.source_count} source{s.source_count === 1 ? "" : "s"}</span>
+              </span>
+              {s.id === spaceId && <Icon name="check" size={16} />}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 export function PageHead({ title, sub, children }) {
@@ -140,7 +230,7 @@ export function HalfDonut({ segments, children, ariaLabel }) {
     <svg viewBox="0 0 320 170" role="img" aria-label={ariaLabel} className="rag-halfdonut">
       <defs>
         <pattern id="ragHatchGate" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-          <rect width="6" height="6" fill="#F2F1EE" /><line x1="0" y1="0" x2="0" y2="6" stroke="#6E6D67" strokeWidth="2" />
+          <rect width="6" height="6" fill="var(--chart-hatch-bg)" /><line x1="0" y1="0" x2="0" y2="6" stroke="var(--chart-mean)" strokeWidth="2" />
         </pattern>
       </defs>
       <path d={`M ${CX - R} ${CY} A ${R} ${R} 0 0 1 ${CX + R} ${CY}`} fill="none" stroke="var(--panel-3)" strokeWidth="34" />
@@ -158,12 +248,43 @@ export function HalfDonut({ segments, children, ariaLabel }) {
 }
 
 const NAV = [
-  { key: "spaces", label: "All spaces", icon: "grid" },
-  { key: "workspace", label: "Workspace", icon: "chat" },
+  { key: "spaces", label: "Spaces", icon: "grid" },
+  { key: "chat", label: "Chat", icon: "chat" },
+  { key: "sources", label: "Sources", icon: "file", admin: true },
   { key: "insights", label: "Insights", icon: "pulse", admin: true },
   { key: "traces", label: "Traces", icon: "trace", admin: true },
   { key: "users", label: "Users", icon: "users", admin: true },
 ];
+
+// Light/dark switch. index.html sets the starting theme; a click flips it and remembers it.
+function ThemeToggle() {
+  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || "light");
+  function flip(e) {
+    const next = theme === "dark" ? "light" : "dark";
+    const apply = () => {
+      document.documentElement.dataset.theme = next;
+      setTheme(next);
+    };
+    try { localStorage.setItem("theme", next); } catch { /* storage blocked: still switches for this visit */ }
+    // The new theme grows as a circle from the button; instant where unsupported or motion is reduced.
+    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
+    const { left, top, width, height } = e.currentTarget.getBoundingClientRect();
+    const x = left + width / 2, y = top + height / 2;
+    const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    document.startViewTransition(() => flushSync(apply)).ready.then(() => {
+      document.documentElement.animate(
+        { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
+        { duration: 600, easing: "cubic-bezier(.2, .8, .2, 1)", pseudoElement: "::view-transition-new(root)" },
+      );
+    });
+  }
+  const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+  return (
+    <button type="button" className="rag-icon-btn" onClick={flip} aria-label={label} data-tip={label}>
+      <Icon name={theme === "dark" ? "sun" : "moon"} size={17} />
+    </button>
+  );
+}
 
 // Top bar (brand · pill nav · log out + avatar) and the dark icon dock — the same frame
 // around every signed-in page, so moving between them never re-lays-out the chrome.
@@ -189,6 +310,7 @@ export function AppShell({ current, user, onNavigate, onLogout, children }) {
           />
         </nav>
         <div className="rag-shell__me">
+          <ThemeToggle />
           <button type="button" className="rag-pill-btn rag-pill-btn--ghost" onClick={onLogout}>
             <Icon name="logout" size={16} />Log out
           </button>

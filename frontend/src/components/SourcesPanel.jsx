@@ -343,7 +343,6 @@ export function SourcesMain({
       <div className="rag-sources__container">
         <div className="rag-sources__header">
           <div>
-            <h2>Sources</h2>
             <p>
               {filtered.length} of {sources.length} source{sources.length === 1 ? "" : "s"}
             </p>

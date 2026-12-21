@@ -3,21 +3,20 @@ import { chatInsights, chunkInsights, getSpace, messageTrace, messageVectors, sp
 import { cls } from "../components/RagAtoms.jsx";
 import { ConnectorsPanel } from "../components/ConnectorsPanel.jsx";
 import { PipelineOverlay } from "../components/PipelineOverlay.jsx";
-import { CountUp, HalfDonut, Icon, PageHead, Segmented } from "../components/Ui.jsx";
-import { Rings } from "./SpacesView.jsx";
+import { CountUp, HalfDonut, Icon, PageHead, Segmented, SpacePicker } from "../components/Ui.jsx";
 
 // "partial": a decomposed question where some (not all) sub-questions found no
 // evidence — a real answer was generated, but not a full success. See Pipeline._retrieve.
 const GATE_KEYS = ["answered", "partial", "wide-fallback", "no-match"];
 const GATE_LABEL = { answered: "Answered", partial: "Partial", "wide-fallback": "Wide fallback", "no-match": "No match" };
 const GATE_TONE = { answered: "accent2", partial: "doc", "wide-fallback": "neutral", "no-match": "warn" };
-const GATE_FILL = { answered: "#141414", partial: "#77766F", "wide-fallback": "#C2C1BB", "no-match": "url(#ragHatchGate)" };
+const GATE_FILL = { answered: "var(--chart-lead)", partial: "var(--chart-2)", "wide-fallback": "var(--chart-3)", "no-match": "url(#ragHatchGate)" };
 const STAGE_LABEL = {
   cache: "Cache check", decompose: "Decomposition", embed: "Embed", route: "Route",
   hybrid: "Hybrid search", rerank: "Rerank", sufficiency_check: "Sufficiency", gate: "Gate",
   retry: "Retry", compress: "Compression", generate: "Generation",
 };
-const HEAT = ["#E3E2DD", "#C6C5BF", "#98978F", "#5E5D58", "#141414"];
+const HEAT = ["var(--heat-0)", "var(--heat-1)", "var(--heat-2)", "var(--heat-3)", "var(--heat-4)"];
 
 export function fmtMs(ms) {
   if (ms == null) return "—";
@@ -68,7 +67,9 @@ function DeltaBadge({ delta, goodWhenUp = true }) {
 
 function ChartTooltip({ leftPct, topPct, children }) {
   return (
-    <div className="rag-chart-tooltip" style={{ left: `${leftPct}%`, top: `${topPct}%` }}>
+    // shifting by leftPct% of its own width keeps it inside the chart: left-aligned on the
+    // first bar, centred mid-chart, right-aligned on the last
+    <div className="rag-chart-tooltip" style={{ left: `${leftPct}%`, top: `${topPct}%`, transform: `translate(-${leftPct}%, calc(-100% - 10px))` }}>
       {children}
     </div>
   );
@@ -78,8 +79,6 @@ function ChartTooltip({ leftPct, topPct, children }) {
 // bars/delta so a sparse history doesn't read as "trending toward zero".
 export function KpiCard({ tone = "light", label, value, series, deltaNote, goodWhenUp, linkLabel, onLink }) {
   const vals = series.filter((v) => v != null);
-  const bars = vals.slice(-12);
-  const max = Math.max(...bars, 0) || 1;
   return (
     <article className={cls("rag-stat-card", `rag-stat-card--${tone}`)}>
       <div className="rag-stat-card__label">{label}</div>
@@ -93,14 +92,6 @@ export function KpiCard({ tone = "light", label, value, series, deltaNote, goodW
             </div>
           )}
         </div>
-        <span className="rag-minibars rag-minibars--thin" aria-hidden="true">
-          {bars.map((v, i) => (
-            <span
-              key={i} className="rag-grow-y"
-              style={{ height: `${Math.max(8, (v / max) * 100)}%`, animationDelay: `${i * 0.04}s`, opacity: i === bars.length - 1 ? 1 : 0.55 }}
-            />
-          ))}
-        </span>
       </div>
       {linkLabel && (
         <div className="rag-stat-card__foot">
@@ -153,7 +144,6 @@ function ScoreSection({ faithSeries, answeredShare, onOpenTraces }) {
   const verdict = score == null ? "Nothing to check yet" : score >= 85 ? "Well grounded" : score >= 70 ? "Mostly grounded" : "Needs attention";
   return (
     <section className="rag-card rag-card--dark rag-scorecard">
-      <Rings />
       <div className="rag-scorecard__gauge">
         <div className="rag-scorecard__title">Faithfulness score<span data-tip="Share of checked answers whose every claim matched a source chunk"><Icon name="info" size={15} /></span></div>
         <div className="rag-scorecard__dial">
@@ -205,19 +195,19 @@ export function TokenBars({ tokensByDay }) {
   const hovered = hover != null ? tokensByDay[hover] : null;
 
   return (
-    <div className="rag-chart-hover-wrap">
+    <div className="rag-chart-hover-wrap" onMouseLeave={() => setHover(null)}>
       <svg viewBox={`0 0 ${W} 310`} className="rag-tokbars" role="img" aria-label="Daily token usage">
         <defs>
           <pattern id={`h${uid}`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <line x1="0" y1="0" x2="0" y2="7" stroke="#B5B4AE" strokeWidth="2" />
+            <line x1="0" y1="0" x2="0" y2="7" stroke="var(--chart-hatch)" strokeWidth="2" />
           </pattern>
           <linearGradient id={`g${uid}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#141414" /><stop offset="1" stopColor="#4A4A4A" />
+            <stop offset="0" stopColor="var(--chart-lead)" /><stop offset="1" stopColor="var(--chart-lead-2)" />
           </linearGradient>
         </defs>
         {[0, 1, 2, 3].map((k) => (
           <g key={k}>
-            <line x1={X0} x2={X1} y1={y(k * step)} y2={y(k * step)} stroke="#D9D8D2" strokeDasharray={k ? "4 5" : "0"} />
+            <line x1={X0} x2={X1} y1={y(k * step)} y2={y(k * step)} stroke="var(--chart-grid)" strokeDasharray={k ? "4 5" : "0"} />
             <text x={X0 - 12} y={y(k * step) + 4} textAnchor="end" className="rag-svg-label">{fmtK(k * step)}</text>
           </g>
         ))}
@@ -225,12 +215,12 @@ export function TokenBars({ tokensByDay }) {
           const x = X0 + slot * i + (slot - bw) / 2;
           const solid = i === peak || i === hover;
           return (
-            <g key={tokensByDay[i].date} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover((h) => (h === i ? null : h))}>
+            <g key={tokensByDay[i].date} onMouseEnter={() => setHover(i)}>
               <rect x={X0 + slot * i} y={YT} width={slot} height={YB - YT} fill="transparent" />
               {t > 0 && (
                 <rect
                   x={x} y={y(t)} width={bw} height={YB - y(t)} rx={bw / 2}
-                  fill={solid ? `url(#g${uid})` : `url(#h${uid})`} stroke={solid ? "none" : "#C4C3BD"}
+                  fill={solid ? `url(#g${uid})` : `url(#h${uid})`} stroke={solid ? "none" : "var(--line)"}
                   className="rag-grow-y rag-tokbars__bar" style={{ animationDelay: `${i * 0.03}s` }}
                 />
               )}
@@ -244,7 +234,7 @@ export function TokenBars({ tokensByDay }) {
         })}
         {mean > 0 && (
           <g className="rag-tokbars__avg">
-            <line x1={X0} x2={X1} y1={y(mean)} y2={y(mean)} stroke="#6E6D67" strokeWidth="1.4" strokeDasharray="5 5" />
+            <line x1={X0} x2={X1} y1={y(mean)} y2={y(mean)} stroke="var(--chart-mean)" strokeWidth="1.4" strokeDasharray="5 5" />
             <text x={X1} y={y(mean) - 7} textAnchor="end" className="rag-svg-label">avg {fmtK(mean)}</text>
           </g>
         )}
@@ -252,9 +242,9 @@ export function TokenBars({ tokensByDay }) {
       {hovered && (
         <ChartTooltip leftPct={((X0 + slot * (hover + 0.5)) / W) * 100} topPct={(y(totals[hover]) / 310) * 100}>
           <div className="rag-chart-tooltip__title">{fmtDateShort(hovered.date)}</div>
-          <div className="rag-chart-tooltip__row">Prompt · {hovered.prompt_tokens.toLocaleString()}</div>
-          <div className="rag-chart-tooltip__row">Completion · {hovered.completion_tokens.toLocaleString()}</div>
-          <div className="rag-chart-tooltip__row rag-strong">Total · {totals[hover].toLocaleString()}</div>
+          <div className="rag-chart-tooltip__row">Prompt · <CountUp value={hovered.prompt_tokens.toLocaleString()} duration={350} /></div>
+          <div className="rag-chart-tooltip__row">Completion · <CountUp value={hovered.completion_tokens.toLocaleString()} duration={350} /></div>
+          <div className="rag-chart-tooltip__row rag-strong">Total · <CountUp value={totals[hover].toLocaleString()} duration={350} /></div>
         </ChartTooltip>
       )}
     </div>
@@ -686,7 +676,7 @@ function useInsightsController(spaceId) {
   };
 }
 
-export function InsightsPage({ spaceId, onOpenTraces }) {
+export function InsightsPage({ spaceId, onSpaceChange, onOpenTraces }) {
   const ctl = useInsightsController(spaceId);
   const [space, setSpace] = useState(null);
   const [sub, setSub] = useState("overview");
@@ -698,10 +688,8 @@ export function InsightsPage({ spaceId, onOpenTraces }) {
 
   return (
     <div className="rag-page">
-      <PageHead title="Insights" sub="This space's retrieval pipeline, aggregated.">
-        {spaceData && (
-          <span className="rag-live-pill"><span className="rag-live-dot" /><span className="rag-mono">{spaceData.range_day_count}d pipeline live</span></span>
-        )}
+      <PageHead title="Insights" sub="How this space's retrieval pipeline has been answering">
+        <SpacePicker spaceId={spaceId} onChange={onSpaceChange} />
       </PageHead>
 
       <nav className="rag-crumbs" aria-label="Breadcrumb">

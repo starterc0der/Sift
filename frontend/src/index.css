@@ -56,8 +56,98 @@
   --sans: "Urbanist", system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
 
+  /* roles the theme flips: solid = filled primary controls, on-solid = their text */
+  --ink-soft: #46453F;
+  --solid: #141414;
+  --solid-hover: #000000;
+  --on-solid: #FFFFFF;
+  --line: #C9C8C2;
+  --hairline: rgba(20, 20, 20, .06);
+  --bg-glow: #FBFBFA;
+  --wash: rgba(255, 255, 255, .45);
+  /* charts: one lead series, the rest in quiet steps; heat runs light → lead */
+  --chart-lead: #141414;
+  --chart-lead-2: #4A4A4A;
+  --chart-2: #77766F;
+  --chart-3: #C2C1BB;
+  --chart-grid: #D9D8D2;
+  --chart-mean: #6E6D67;
+  --chart-hatch: #B5B4AE;
+  --chart-hatch-bg: #F2F1EE;
+  --chart-bad: #E4A3A3;
+  --heat-0: #E3E2DD;
+  --heat-1: #C6C5BF;
+  --heat-2: #98978F;
+  --heat-3: #5E5D58;
+  --heat-4: #141414;
+  color-scheme: light;
+
   --ease: cubic-bezier(.2, .8, .2, 1);
-  --spring: cubic-bezier(.34, 1.56, .64, 1);
+  --spring: cubic-bezier(.2, .8, .2, 1); /* no overshoot: one ease-out curve everywhere */
+}
+
+/* Dark theme: same roles, values from one warm-graphite ramp. The always-dark cards
+   (dock, dark stat cards, trace header) step up one surface so they still read as cards. */
+:root[data-theme="dark"] {
+  --bg: #121211;
+  --panel: #1B1B1A;
+  --panel-2: #222221;
+  --panel-3: #2A2A28;
+  --ink: #ECEBE7;
+  --ink-soft: #CFCEC8;
+  --ink-dim: #A3A19B;
+  --ink-faint: #76746E;
+  --border: #2B2B29;
+  --border-strong: #3A3A37;
+
+  --accent: #ECEBE7;
+  --accent-ink: #ECEBE7;
+  --accent-soft: #2A2A28;
+  --accent-border: #3A3A37;
+
+  --accent2-ink: #86EFAC;
+  --accent2-soft: #12301E;
+  --accent2-border: #1F5A35;
+  --doc-ink: #93C5FD;
+  --doc-soft: #142640;
+  --doc-border: #1E3A66;
+  --warn-ink: #FCA5A5;
+  --warn-soft: #3A1717;
+  --warn-border: #6B2424;
+  --amber-ink: #FCD34D;
+  --amber-soft: #352A0E;
+  --amber-border: #6B5214;
+
+  --code-bg: #1F1F1E;
+  --hatch: repeating-linear-gradient(135deg, #4A4946 0 2px, transparent 2px 7px);
+  --dark: linear-gradient(160deg, #2C2C2A 0%, #242422 55%, #20201F 100%);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, .3);
+  --shadow-lift: 0 2px 4px rgba(0, 0, 0, .35), 0 14px 32px rgba(0, 0, 0, .35);
+  --shadow-dark: 0 1px 2px rgba(0, 0, 0, .35), 0 14px 32px rgba(0, 0, 0, .35);
+
+  --solid: #ECEBE7;
+  --solid-hover: #FFFFFF;
+  --on-solid: #141414;
+  --line: #4A4946;
+  --hairline: rgba(255, 255, 255, .07);
+  --bg-glow: #1A1A19;
+  --wash: rgba(255, 255, 255, .02);
+
+  --chart-lead: #ECEBE7;
+  --chart-lead-2: #BDBCB7;
+  --chart-2: #8E8C86;
+  --chart-3: #4A4946;
+  --chart-grid: #2E2E2C;
+  --chart-mean: #A3A19B;
+  --chart-hatch: #55544F;
+  --chart-hatch-bg: #222221;
+  --chart-bad: #9B4A4A;
+  --heat-0: #262624;
+  --heat-1: #3D3D3A;
+  --heat-2: #6B6A64;
+  --heat-3: #A8A7A2;
+  --heat-4: #ECEBE7;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -65,7 +155,7 @@ html, body { height: 100%; margin: 0; }
 body {
   font: 15px/1.5 var(--sans);
   color: var(--ink);
-  background: radial-gradient(1100px 520px at 18% -8%, #FBFBFA 0%, rgba(251, 251, 250, 0) 62%), var(--bg);
+  background: radial-gradient(1100px 520px at 18% -8%, var(--bg-glow) 0%, transparent 62%), var(--bg);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
 }
@@ -74,11 +164,11 @@ h1, h2, h3 { font-family: var(--sans); color: var(--ink); }
 a { color: inherit; text-decoration: none; }
 button { font: inherit; cursor: pointer; color: inherit; }
 input, textarea, select { font: inherit; }
-::selection { background: #141414; color: #fff; }
+::selection { background: var(--solid); color: var(--on-solid); }
 .rag-mono { font-family: var(--mono); }
 .rag-dim { color: var(--ink-dim); }
 .rag-hint { color: var(--ink-dim); font-size: 13.5px; margin: 8px 0; }
-:focus-visible { outline: 2px solid #141414; outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 /* ===================================================================== */
 /* motion — every interactive element answers hover and press            */
@@ -91,7 +181,7 @@ button:active:not(:disabled), a:active, [role="button"]:active { transform: scal
 button:disabled { cursor: default; }
 
 /* page enter: children rise in one after another */
-@keyframes ragRise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes ragRise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes ragFade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes ragPop { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
 @keyframes ragGrowX { from { transform: scaleX(0); } }
@@ -127,7 +217,7 @@ button:disabled { cursor: default; }
 [data-tip] { position: relative; }
 [data-tip]::after {
   content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 8px);
-  transform: translate(-50%, 4px); padding: 5px 10px; border-radius: 8px; background: #141414; color: #fff;
+  transform: translate(-50%, 4px); padding: 5px 10px; border-radius: 8px; background: var(--solid); color: var(--on-solid);
   font: 500 11.5px/1.3 var(--mono); white-space: nowrap; pointer-events: none; opacity: 0; z-index: 30;
   transition: opacity .18s var(--ease), transform .22s var(--spring);
 }
@@ -138,3 +228,6 @@ button:disabled { cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* theme switch: the new snapshot is revealed by a growing circle (see ThemeToggle), so no crossfade */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }

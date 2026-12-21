@@ -54,34 +54,18 @@ function CreateSpaceModal({ onClose, onCreated }) {
   );
 }
 
-function StatCard({ tone, label, value, sub, visual, linkLabel, onLink }) {
+function StatCard({ tone, label, value, sub, linkLabel, onLink }) {
   return (
     <article className={cls("rag-stat-card", `rag-stat-card--${tone}`)}>
       <div className="rag-stat-card__label">{label}</div>
-      <div className="rag-stat-card__mid">
-        <div>
-          <div className="rag-stat-card__value"><CountUp value={value} /></div>
-          <div className="rag-stat-card__sub">{sub}</div>
-        </div>
-        {visual}
-      </div>
+      <div className="rag-stat-card__value"><CountUp value={value} /></div>
+      <div className="rag-stat-card__sub">{sub}</div>
       {linkLabel && (
         <div className="rag-stat-card__foot">
           <button type="button" className="rag-underline-link" onClick={onLink}>{linkLabel}</button>
         </div>
       )}
     </article>
-  );
-}
-
-// Concentric rings in the corner of a dark card — pure decoration, ignored by readers.
-export function Rings() {
-  return (
-    <svg className="rag-rings" viewBox="0 0 420 230" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
-      {Array.from({ length: 20 }, (_, i) => (
-        <circle key={i} cx="420" cy="230" r={30 + i * 22} fill="none" stroke="#fff" strokeOpacity="0.06" strokeWidth="1.5" />
-      ))}
-    </svg>
   );
 }
 
@@ -93,7 +77,6 @@ function SpaceCard({ space, dark, share, isAdmin, onOpen, onDelete }) {
       onClick={() => onOpen(space.id)} role="button" tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && onOpen(space.id)}
     >
-      {dark && <Rings />}
       <div className="rag-space-card__top">
         <span className="rag-space-card__avatar" style={tint(space.color)}>{initial}</span>
         <span className="rag-space-card__go" aria-hidden="true"><Icon name="arrowUpRight" size={18} stroke={2} /></span>
@@ -125,7 +108,7 @@ function SpaceCard({ space, dark, share, isAdmin, onOpen, onDelete }) {
   );
 }
 
-export function SpacesView({ currentUser, onOpen }) {
+export function SpacesView({ currentUser, onOpen, onOpenSources }) {
   const [spaces, setSpaces] = useState(null);
   const [error, setError] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -150,7 +133,6 @@ export function SpacesView({ currentUser, onOpen }) {
   const totalSources = (spaces || []).reduce((a, s) => a + s.source_count, 0);
   const latest = spaces?.length ? [...spaces].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0] : null;
   const biggest = spaces?.length ? [...spaces].sort((a, b) => b.source_count - a.source_count)[0] : null;
-  const maxSources = Math.max(1, ...(spaces || []).map((s) => s.source_count));
 
   return (
     <div className="rag-page">
@@ -174,25 +156,13 @@ export function SpacesView({ currentUser, onOpen }) {
         <>
           {spaces.length > 0 && (
             <section aria-label="Overview" className="rag-stat-grid rag-stagger">
-              <StatCard
-                tone="dark" label="Spaces" value={String(spaces.length)} sub="each with its own sources and chats"
-                visual={<span className="rag-minibars" aria-hidden="true">{[0.4, 0.6, 0.8, 1].map((h, i) => <span key={i} className="rag-grow-y" style={{ height: `${h * 100}%`, background: ["#3A3A3A", "#7A7975", "#B9B8B3", "#fff"][i], animationDelay: `${i * 0.08}s` }} />)}</span>}
-                linkLabel="See all spaces" onLink={() => document.getElementById("spaces-directory")?.scrollIntoView({ behavior: "smooth" })}
-              />
+              <StatCard tone="dark" label="Spaces" value={String(spaces.length)} sub="each with its own sources and chats" />
               <StatCard
                 tone="light" label="Sources" value={String(totalSources)} sub={`repos, docs, and PDFs across ${spaces.length} space${spaces.length === 1 ? "" : "s"}`}
-                visual={
-                  <span className="rag-minibars" aria-hidden="true">
-                    {spaces.slice(0, 6).map((s, i) => (
-                      <span key={s.id} className={cls("rag-grow-y", s.id !== biggest.id && "rag-hatch")} style={{ height: `${Math.max(12, (s.source_count / maxSources) * 100)}%`, animationDelay: `${i * 0.08}s` }} />
-                    ))}
-                  </span>
-                }
-                linkLabel="See sources" onLink={() => onOpen(biggest.id)}
+                linkLabel={isAdmin ? `See sources in ${biggest.name}` : null} onLink={() => onOpenSources(biggest.id)}
               />
               <StatCard
-                tone="grey" label="Last activity" value={timeAgo(latest.updated_at)} sub={`in ${latest.name} · ${latest.source_count} sources`}
-                visual={<span className="rag-space-card__avatar rag-space-card__avatar--lg" style={tint(latest.color)}>{latest.name.trim().charAt(0).toUpperCase()}</span>}
+                tone="grey" label="Last activity" value={timeAgo(latest.updated_at)} sub={`in ${latest.name} · ${latest.source_count} source${latest.source_count === 1 ? "" : "s"}`}
                 linkLabel={`Open ${latest.name}`} onLink={() => onOpen(latest.id)}
               />
             </section>
@@ -209,7 +179,7 @@ export function SpacesView({ currentUser, onOpen }) {
               <button type="button" className="rag-new-card" onClick={() => setShowCreate(true)}>
                 <span className="rag-new-card__plus"><Icon name="plus" size={22} stroke={2} /></span>
                 <span className="rag-new-card__title">New space</span>
-                <span className="rag-new-card__sub">Give it a name and a color, then add repos, docs, or PDFs.</span>
+                <span className="rag-new-card__sub">Name it, then add repos, docs, or PDFs</span>
               </button>
             ) : spaces.length === 0 && (
               <p className="rag-hint">No spaces have been shared with you yet.</p>

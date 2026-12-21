@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createChat, deleteChat, listChats, listMessages, sendMessage } from "../api.js";
-import { cls, ConfirmDialog } from "./RagAtoms.jsx";
+import { cls, ConfirmDialog, timeAgo } from "./RagAtoms.jsx";
 import { Icon } from "./Ui.jsx";
 import { ChartTableToggle } from "./ChartTableToggle.jsx";
 
@@ -195,6 +195,7 @@ export function ChatSidebar({ chats, activeChatId, setActiveChatId, handleNewCha
       <button type="button" className="rag-pill-btn rag-pill-btn--block" onClick={handleNewChat}>
         <Icon name="plus" size={16} stroke={2} />New chat
       </button>
+      <div className="rag-sources__sidebar-label rag-chat__list-label">Chats</div>
       <div className="rag-chat__list">
         {chats === null ? (
           <p className="rag-hint rag-loading">Loading chats…</p>
@@ -210,6 +211,7 @@ export function ChatSidebar({ chats, activeChatId, setActiveChatId, handleNewCha
             >
               <span className="rag-chat__dot" />
               <span className="rag-chat__item-title">{c.title}</span>
+              <span className="rag-chat__item-time rag-mono">{timeAgo(c.updated_at)}</span>
               <button
                 type="button" className="rag-x-btn rag-x-btn--sm" aria-label="Delete chat"
                 onClick={(e) => { e.stopPropagation(); setDeleteChatId(c.id); }}
@@ -241,7 +243,7 @@ export function ChatMain({ messages, sending, streamingText, error, input, setIn
           {messages.length === 0 && !sending && (
             <div className="rag-chat__empty">
               <span className="rag-answer-head__mark">S</span>
-              <p>Ask a question about this space's sources.</p>
+              <p>Ask a question about this space's sources</p>
             </div>
           )}
           {messages.map((m) => (
@@ -262,7 +264,7 @@ export function ChatMain({ messages, sending, streamingText, error, input, setIn
       {error && <p className="rag-error">{error}</p>}
       <form className="rag-composer" onSubmit={handleSend}>
         <textarea
-          rows={2} aria-label="Ask a question" placeholder="Ask a question…"
+          rows={2} aria-label="Ask a question" placeholder="Ask a question"
           value={input} onChange={(e) => setInput(e.target.value)} disabled={sending}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(e); }

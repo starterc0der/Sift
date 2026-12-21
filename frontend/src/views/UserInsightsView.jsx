@@ -13,7 +13,7 @@ function avg(vals) {
 
 const GATE_KEYS = ["answered", "partial", "wide-fallback", "no-match"];
 const GATE_LABEL = { answered: "Answered", partial: "Partial", "wide-fallback": "Wide fallback", "no-match": "No match" };
-const GATE_COLOR = { answered: "#141414", partial: "#77766F", "wide-fallback": "#C2C1BB", "no-match": "#E4A3A3" };
+const GATE_COLOR = { answered: "var(--chart-lead)", partial: "var(--chart-2)", "wide-fallback": "var(--chart-3)", "no-match": "var(--chart-bad)" };
 const GATE_PCT_FIELD = { answered: "answered_pct", partial: "partial_pct", "wide-fallback": "wide_fallback_pct", "no-match": "no_match_pct" };
 
 // Discrete per-day stacked bars, not an interpolated band — a band would draw a straight
