@@ -120,3 +120,31 @@ def test_query_trace_stream_builds_the_same_trace_shape_as_history_field() -> No
         {"role": "user", "content": "earlier question"},
         {"role": "assistant", "content": "earlier answer"},
     ]
+
+
+def test_stream_leaves_the_claim_check_to_verify_answer() -> None:
+    """The chat route shows the answer first, then fills citations via verify_answer()."""
+    from dataclasses import asdict
+
+    from src.trace import CompressedChunkTrace
+
+    chunk = _chunk("a.py")
+    state = _retrieval_state([chunk])
+    state.final_chunk_traces = [CompressedChunkTrace(
+        chunk=chunk, original_line_count=1, compressed_line_count=1, dropped=False,
+        original_tokens=1, compressed_tokens=1,
+    )]
+
+    class _VerifyLLM(_FakeLLM):
+        def complete(self, prompt, system=None):
+            return "It is pass. -> 1 | pass\nANSWERS QUESTION: YES"
+
+    pipeline = _pipeline_stub(FakeAnswerGenerator(["It is pass."]), state)
+    _, trace = _drain(pipeline.query_trace_stream("what is it", "demo"))
+    assert trace.answer.citations == [] and trace.answer.answers_question is None
+
+    pipeline.claim_attributor = ClaimAttributor(_VerifyLLM())
+    saved = asdict(trace)
+    pipeline.verify_answer(saved)
+    assert saved["answer"]["answers_question"] is True
+    assert saved["answer"]["citations"][0]["chunk_ids"] == [chunk.id]

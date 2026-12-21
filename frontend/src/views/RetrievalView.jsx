@@ -27,9 +27,13 @@ export const RETRIEVAL_STAGES = [
 // instead — its own stage in the rail, shown only when one of those paths actually ran,
 // right before "Final prompt" since the fetched data is what the prompt is built from.
 export function retrievalStagesFor(data) {
-  if (!data.live_data_tool && !data.report_tool) return RETRIEVAL_STAGES;
-  const stages = [...RETRIEVAL_STAGES];
-  stages.splice(5, 0, { id: "tool", title: "Tool called" });
+  // compression was removed; only older traces (with a compress timing) or the wide
+  // path (which lists the whole-source chunks there) still have something to show
+  const compressed = !data.timings || data.timings.compress != null || data.wide_fallback;
+  const stages = RETRIEVAL_STAGES.filter((s) => s.id !== "compress" || compressed);
+  if (data.live_data_tool || data.report_tool) {
+    stages.splice(stages.findIndex((s) => s.id === "prompt"), 0, { id: "tool", title: "Tool called" });
+  }
   return stages;
 }
 
@@ -587,6 +591,11 @@ export function RetrievalSections({ data, visible, showVectors = true }) {
                 {data.answer.citations.some((c) => c.chunk_ids.length === 0) &&
                   " — unsupported claims flagged below"}
               </p>
+              {data.answer.answers_question === false && (
+                <p className="rag-error" style={{ margin: "0 0 8px" }}>
+                  Doesn't answer the question asked{data.question ? ` ("${data.question}")` : ""}, even where its claims are sourced.
+                </p>
+              )}
               {data.answer.citations.map((c, i) => {
                 const evidenceChunk = c.evidence_chunk_id && chunkById.get(c.evidence_chunk_id);
                 return (

@@ -7,7 +7,7 @@ import threading
 import time
 from collections.abc import Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from datetime import date
@@ -53,7 +53,6 @@ from src.ingest.repo_loader import RepoLoader
 from src.ingest.sources import chunk_csv, load_csv, load_docx, load_pdf, load_text
 from src.ingest.summarizer import Summarizer
 from src.llm_client import LLMClient
-from src.retrieve.compressor import Compressor
 from src.retrieve.cross_reranker import CrossReranker
 from src.retrieve.hybrid_search import HybridSearch, RankFuser, ScoredChunk
 from src.retrieve.router import Router
@@ -244,7 +243,6 @@ class Pipeline:
         self.cross_reranker = CrossReranker(
             settings.reranker_model, settings.rerank_min_top_score, settings.mmr_lambda
         )
-        self.compressor = Compressor(llm)
         self.answer_generator = AnswerGenerator(llm, max_context_tokens=settings.answer_context_max_tokens)
 
     @staticmethod
@@ -643,9 +641,10 @@ class Pipeline:
             )
         except RuntimeError as exc:
             return AnswerTrace(text="", model=self.settings.llm_model, error=str(exc))
-        citations = self.claim_attributor.attribute(answer.text, chunks)
+        citations, answers_question = self.claim_attributor.verify(answer.text, chunks, question)
         return AnswerTrace(
-            text=answer.text, model=self.settings.llm_model, chart=answer.chart, citations=citations
+            text=answer.text, model=self.settings.llm_model, chart=answer.chart, citations=citations,
+            answers_question=answers_question,
         )
 
     @staticmethod
@@ -1046,31 +1045,16 @@ class Pipeline:
         timings["gate"] = (time.monotonic() - gate_started) * 1000
 
         if not wide_fallback:
-            logger.info("  [5/6 compress] %d chunks in one batched call", len(reranked_chunks))
-            self.llm.last_usage = None
-            compress_started = time.monotonic()
-            compressed_chunks = self.compressor.compress_batch(question, reranked_chunks)
-            timings["compress"] = (time.monotonic() - compress_started) * 1000
-            _add_usage(tokens, self.llm.last_usage)
-            for chunk, compressed in zip(reranked_chunks, compressed_chunks):
-                final_chunk_traces.append(
-                    CompressedChunkTrace(
-                        chunk=compressed if compressed is not None else chunk,
-                        original_line_count=len(chunk.code.splitlines()),
-                        compressed_line_count=(
-                            len(compressed.code.splitlines()) if compressed else 0
-                        ),
-                        dropped=compressed is None,
-                        original_tokens=len(chunk.code) // Tokenizer.CHARS_PER_TOKEN,
-                        compressed_tokens=(
-                            len(compressed.code) // Tokenizer.CHARS_PER_TOKEN if compressed else 0
-                        ),
-                    )
-                )
-                if compressed is not None:
-                    final_chunks.append(compressed)
-            # falls back to the whole reranked list when compression dropped everything
-            final_chunks = final_chunks or reranked_chunks
+            # No compression step: on the 6 reranked chunks it saved ~1k prompt tokens
+            # (~0.1s of generation) but cost 2-24s, as the model listed every line number.
+            for chunk in reranked_chunks:
+                tokens_n = len(chunk.code) // Tokenizer.CHARS_PER_TOKEN
+                lines_n = len(chunk.code.splitlines())
+                final_chunk_traces.append(CompressedChunkTrace(
+                    chunk=chunk, original_line_count=lines_n, compressed_line_count=lines_n,
+                    dropped=False, original_tokens=tokens_n, compressed_tokens=tokens_n,
+                ))
+            final_chunks = list(reranked_chunks)
         else:
             # Skip compression — there's nothing to trim to, we want everything — and
             # gate only on total size, since sending it all is the point.
@@ -1419,7 +1403,7 @@ class Pipeline:
                     "build_report_block."
                 ) if report_tool
                 else self.answer_generator.build_prompt(
-                    raw_question or question, state.final_chunks, state.insufficient_sub_questions
+                    question, state.final_chunks, state.insufficient_sub_questions
                 )
             ),
             history=[{"role": role, "content": content} for role, content in (history or [])],
@@ -1453,9 +1437,8 @@ class Pipeline:
         # double-counted into state.tokens below on any path that skips attribution.
         self.bulk_llm.last_usage = None
         generate_started = time.monotonic()
-        # `question` (the rewritten standalone form), never raw_question — unlike the
-        # normal chunk-grounded answer call below, which deliberately prefers
-        # raw_question for natural phrasing, this question is used to MATCH a place
+        # `question` (the rewritten standalone form), never raw_question — this
+        # question is used to MATCH a place
         # by name (see find_matching_places). raw_question can still hold an
         # unresolved pronoun ("...there") that the rewrite step exists specifically
         # to resolve; matching against it defeats that resolution entirely.
@@ -1488,8 +1471,11 @@ class Pipeline:
             # instead of a false NO_MATCH (see _try_live_data_answer's docstring).
             if (state.wants_live_data or state.wants_report) and not state.final_chunks:
                 state.final_chunks = self._live_data_candidate_chunks(state)
+            # the resolved question, not raw words: "what about pandav" let the model answer
+            # anything about them, while search and the answers-the-question check used
+            # "who are the Pandavas". History still goes in for tone.
             answer_trace = self._answer_trace(
-                raw_question or question, state.final_chunks, history,
+                question, state.final_chunks, history,
                 empty_message=state.too_large_message, insufficient=state.insufficient_sub_questions,
                 wants_chart=state.wants_chart,
             )
@@ -1527,9 +1513,8 @@ class Pipeline:
         # as a delta either way, so a single whole-text yield is a transparent
         # substitution.
         live_result = (
-            # `question` (the rewritten standalone form), never raw_question — unlike the
-            # normal chunk-grounded answer call below, which deliberately prefers
-            # raw_question for natural phrasing, this question is used to MATCH a place
+            # `question` (the rewritten standalone form), never raw_question — this
+            # question is used to MATCH a place
             # by name (see find_matching_places). raw_question can still hold an
             # unresolved pronoun ("...there") that the rewrite step exists specifically
             # to resolve; matching against it defeats that resolution entirely.
@@ -1588,17 +1573,15 @@ class Pipeline:
             full_text = ""
             try:
                 for delta in self.answer_generator.answer_stream(
-                    raw_question or question, state.final_chunks, history=history,
+                    question, state.final_chunks, history=history,
                     insufficient=state.insufficient_sub_questions, wants_chart=state.wants_chart,
                 ):
                     full_text += delta
                     yield delta
                 answer = self.answer_generator.finalize(full_text)
-                citations = self.claim_attributor.attribute(answer.text, state.final_chunks)
-                answer_trace = AnswerTrace(
-                    text=answer.text, model=self.settings.llm_model, chart=answer.chart,
-                    citations=citations,
-                )
+                # no claim check here: the chat route runs verify_answer() after the
+                # answer is shown, so the user doesn't wait on it
+                answer_trace = AnswerTrace(text=answer.text, model=self.settings.llm_model, chart=answer.chart)
             except RuntimeError as exc:
                 # Persist whatever streamed before the failure — that's what the user
                 # already saw — alongside the error, rather than discarding it.
@@ -1614,6 +1597,17 @@ class Pipeline:
             question, space_id, state, answer_trace, raw_question, history,
             live_data_tool=live_tool_trace, report_tool=report_tool_trace,
         )
+
+    def verify_answer(self, trace: dict) -> None:
+        """Claim check for a saved trace (asdict(QueryTrace)), filled in place. Skips
+        answers already checked (live data) or with nothing to check."""
+        answer = trace.get("answer") or {}
+        if not answer.get("text") or answer.get("error") or answer.get("citations"):
+            return
+        chunks = [CodeChunk(**f["chunk"]) for f in trace.get("final_chunks") or []]
+        citations, answers_question = self.claim_attributor.verify(answer["text"], chunks, trace["question"])
+        answer["citations"] = [asdict(c) for c in citations]
+        answer["answers_question"] = answers_question
 
     def vectors_trace(self, question: str, space_id: str) -> VectorsTrace:
         """On-demand PCA projection for the vector-space UI — split out of query_trace()

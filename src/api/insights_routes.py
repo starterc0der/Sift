@@ -71,6 +71,8 @@ def _faithful_or_none(msg: dict) -> bool | None:
     chunk (chunk_ids non-empty) — one unsupported claim makes the whole answer not
     fully faithful."""
     answer = msg["trace_obj"].get("answer") or {}
+    if answer.get("answers_question") is False:
+        return False  # every claim may be sourced, yet it answered a different question
     citations = answer.get("citations") or []
     if not citations:
         return None

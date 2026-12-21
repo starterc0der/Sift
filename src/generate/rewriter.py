@@ -10,6 +10,7 @@ from src.generate.decomposer import (
     SEQUENTIAL_MARKER,
     SINGLE_SENTINEL,
     parse_route_header,
+    split_meta,
 )
 from src.llm_client import LLMClient
 
@@ -80,7 +81,8 @@ class StandaloneRewriter:
         lines = [p for p in (line.strip("-•* \t") for line in reply.splitlines()) if p]
         if not lines:
             return DecomposeResult("single", [question])
-        if lines[0].strip().upper() == META_MARKER:
+        is_meta, lines = split_meta(lines)
+        if is_meta:
             return DecomposeResult("single", [question], is_meta=True)
 
         is_broad, wants_chart, wants_live_data, wants_report, mode, rest = parse_route_header(lines)

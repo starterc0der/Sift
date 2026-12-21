@@ -125,3 +125,37 @@ def test_multiple_turns_aging_out_at_once_each_get_extracted_individually() -> N
         {"turn": 3, "fact": "fact about question 3"},
         {"turn": 4, "fact": "fact about question 4"},
     ]
+
+
+def test_background_fold_runs_once_and_next_question_reuses_it(tmp_path, monkeypatch) -> None:
+    import threading
+
+    from src.api import chat_routes
+    from src.config import settings
+    from src.db import connect, init_db, now
+
+    monkeypatch.setattr(settings, "db_path", str(tmp_path / "app.db"))
+    monkeypatch.setattr(settings, "history_turns", 3)
+    init_db(settings.db_path)
+    with connect(settings.db_path) as conn:
+        conn.execute("INSERT INTO spaces (id, name, created_at, updated_at) VALUES ('s', 's', ?, ?)", (now(), now()))
+        conn.execute("INSERT INTO chats (id, space_id, created_at, updated_at) VALUES ('c', 's', ?, ?)", (now(), now()))
+    for role, content in _turns(4):
+        chat_routes._insert_message("c", role, content)
+
+    calls, started, release = [], threading.Event(), threading.Event()
+
+    def slow_extract(question, answer):
+        calls.append(question)
+        started.set()
+        release.wait(5)
+        return f"fact about {question}"
+
+    monkeypatch.setattr(chat_routes.pipeline.conversation_memory, "extract", slow_extract)
+    chat_routes._fold_memory_later("c")
+    assert started.wait(5)  # background fold is running and holds the chat's lock
+    threading.Timer(0.2, release.set).start()
+    history = chat_routes._load_history("c", 3)  # next question: waits, then reuses the fact
+
+    assert calls == ["question 1"]
+    assert "fact about question 1" in _system_text(history)

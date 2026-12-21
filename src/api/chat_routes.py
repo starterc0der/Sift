@@ -97,11 +97,58 @@ def _windowed_history(
     return history, facts, fold_through
 
 
+_fold_locks: dict[str, threading.Lock] = {}
+_fold_locks_guard = threading.Lock()
+
+
+def _fold_lock(chat_id: str) -> threading.Lock:
+    with _fold_locks_guard:
+        return _fold_locks.setdefault(chat_id, threading.Lock())
+
+
+def _fold_memory_later(chat_id: str) -> None:
+    """Folds the turn that the NEXT question would age out, right after this answer, so
+    that question doesn't wait ~1s on the memory call. _load_history still folds as a
+    fallback (e.g. after a restart), and the per-chat lock makes it wait for this run
+    instead of extracting the same turn twice."""
+    def run() -> None:
+        try:
+            _load_history(chat_id, settings.history_turns)
+        except Exception:  # memory is best-effort; the next question folds again anyway
+            logger.exception("background memory fold failed for chat %s", chat_id)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _verify_later(message_id: str, trace_dict: dict) -> None:
+    """Runs the claim check after the answer is shown and saves it into the message's
+    trace; until then the trace/Insights just see an answer with no checks yet."""
+    def run() -> None:
+        calls = record_llm_calls()  # fresh per thread: the check's call joins this trace
+        try:
+            pipeline.verify_answer(trace_dict)
+        except Exception:
+            logger.exception("background claim check failed for message %s", message_id)
+            return
+        trace_dict["llm_calls"] = (trace_dict.get("llm_calls") or []) + calls
+        tokens = trace_dict.setdefault("tokens", {})
+        for call in calls:
+            for key in ("prompt_tokens", "completion_tokens"):
+                tokens[key] = tokens.get(key, 0) + ((call.get("usage") or {}).get(key) or 0)
+        with connect(settings.db_path) as conn:
+            conn.execute("UPDATE messages SET trace=? WHERE id=?", (json.dumps(trace_dict), message_id))
+    threading.Thread(target=run, daemon=True).start()
+
+
 def _load_history(chat_id: str, turns: int) -> list[tuple[str, str]]:
     """Recent raw turns plus the accumulated fact list for everything older — see
     _windowed_history. Used for both retrieval-rewrite/generation continuity AND meta/recap
     answers alike: one mechanism, never the fixed-N-only window and never the whole
     unbounded chat."""
+    with _fold_lock(chat_id):
+        return _load_history_locked(chat_id, turns)
+
+
+def _load_history_locked(chat_id: str, turns: int) -> list[tuple[str, str]]:
     with connect(settings.db_path) as conn:
         rows = conn.execute(
             "SELECT role, content FROM messages WHERE chat_id=? ORDER BY seq", (chat_id,)
@@ -426,6 +473,7 @@ async def _run_turn(chat_id: str, space_id: str, raw_question: str, user_id: str
         })
         assistant_id = _insert_message(chat_id, "assistant", content, user_id=user_id, trace=meta_trace)
         _touch_chat(chat_id)
+        _fold_memory_later(chat_id)
         yield _sse({"type": "done", "message": _get_message(assistant_id)})
         return
 
@@ -507,6 +555,8 @@ async def _run_turn(chat_id: str, space_id: str, raw_question: str, user_id: str
         _cache_put(space_id, raw_question, assistant_id)
     _set_title_if_new(chat_id, raw_question)
     _touch_chat(chat_id)
+    _fold_memory_later(chat_id)
+    _verify_later(assistant_id, trace_dict)
     yield _sse({"type": "done", "message": _get_message(assistant_id)})
 
 

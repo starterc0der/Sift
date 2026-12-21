@@ -194,6 +194,9 @@ class AnswerTrace:
     # (NO_MATCH, gated, or a failed generation). The chat UI never renders these; they
     # exist only for the pipeline trace view.
     citations: list[ClaimCitation] = field(default_factory=list)
+    # Same ClaimAttributor call's verdict on whether the answer addresses the (resolved)
+    # question at all; None when not checked. False counts as not faithful in Insights.
+    answers_question: bool | None = None
     # True when this answer came from Pipeline._try_live_data_answer (a Redis lookup via
     # a place/device doc match) instead of the normal chunk-grounded generation.
     # citations here come from the same ClaimAttributor, run against a synthetic chunk

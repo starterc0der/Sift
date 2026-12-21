@@ -245,3 +245,18 @@ def test_resolve_hop_sends_the_documented_system_prompt() -> None:
     decomposer.resolve_hop("q1", "context", "template {hop1}", "{hop1}")
 
     assert seen["system"] == HOP_RESOLVE_SYSTEM_PROMPT
+
+
+def test_meta_used_as_a_flag_line_still_routes_to_retrieval() -> None:
+    from src.generate.decomposer import QueryDecomposer
+
+    class _LLM:
+        def __init__(self, reply):
+            self.reply = reply
+
+        def complete(self, prompt, system=None):
+            return self.reply
+
+    result = QueryDecomposer(_LLM("META\nSINGLE"), 3).decompose("who is arjun")
+    assert not result.is_meta and result.sub_questions == ["who is arjun"]
+    assert QueryDecomposer(_LLM("META"), 3).decompose("hi").is_meta

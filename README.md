@@ -76,7 +76,7 @@ RERANK_MIN_TOP_SCORE=0.01
 |---|---|---|
 | `LLM_API_KEY` | *(none)* | **Required.** Leave blank only for Ollama, which needs no auth. |
 | `LLM_BASE_URL` | Gemini | Any OpenAI-compatible `/chat/completions` host — see the provider table in Quickstart. |
-| `LLM_MODEL` | `gemini-flash-latest` | Answers questions, compresses chunks, classifies/decomposes/rewrites questions. |
+| `LLM_MODEL` | `gemini-flash-latest` | Answers questions, classifies/decomposes/rewrites questions. |
 | `LLM_BULK_MODEL` | `gemini-flash-lite-latest` | Writes per-file/per-chunk ingest summaries and claim-attribution checks. Runs **hundreds of times** per ingest, so use the cheapest model that can write a sentence. |
 
 ### Auth & connector secrets
@@ -112,7 +112,7 @@ RERANK_MIN_TOP_SCORE=0.01
 | `HYBRID_CANDIDATE_K` | `12` | Candidates passed to reranking. **This sets query latency** — reranking costs ~1s per candidate on CPU; the final top-k has consistently come from fused positions ≤16. |
 | `HYBRID_DENSE_WEIGHT` | `1.0` | Weight on cosine similarity in the fusion. |
 | `HYBRID_BM25_WEIGHT` | `0.25` | Weight on keyword overlap. The 4:1 ratio mirrors Anthropic's contextual-retrieval finding. |
-| `RERANK_TOP_K` | `6` | Chunks that reach compression and the final prompt. |
+| `RERANK_TOP_K` | `6` | Chunks that reach the final prompt. |
 | `RERANK_MIN_TOP_SCORE` | `0.01` | If the *best* reranked chunk scores below this, nothing in the space answers the question and the query short-circuits without calling the LLM. Gates the top score rather than each chunk's, because supporting context legitimately scores low. |
 
 A handful of other knobs (semantic-cache threshold, sub-question fan-out,
@@ -173,7 +173,7 @@ naive fixed-size-chunk RAG breaks on code specifically:
 | Splitting every N characters cuts a function in half | **AST-aware chunking** (tree-sitter) — split on function/class boundaries, not char counts |
 | A chunk like `def verify(token): ...` has no idea what file or module it's from | **Contextual headers** — an LLM-written "where this fits" sentence is embedded alongside the code |
 | Searching all chunks at once returns noisy matches from unrelated files | **Hierarchical routing** — first pick relevant *files* from summaries, then search chunks only inside them |
-| Top-k cosine matches are approximately right but bloated with irrelevant lines | **Cross-encoder rerank + line-level compression** — re-score precisely, then strip non-answering lines before they hit the prompt |
+| Top-k cosine matches are approximately right but bloated with irrelevant lines | **Cross-encoder rerank** — re-score precisely and keep only the top few chunks for the prompt |
 
 The result: 5-8 small, self-describing, pre-trimmed chunks in the prompt
 instead of a wall of raw source — better answers, smaller context, cheaper
@@ -205,8 +205,7 @@ question
   → ROUTE           embed question, search file_summaries → top-8 file paths
   → HYBRID SEARCH   dense cosine + BM25 fused (4:1 weighting), scoped to those files
   → CROSS-RERANK    CrossEncoder scores (question, chunk) pairs jointly, MMR-diversified
-  → COMPRESS        one batched LLM call picks relevant line numbers for every chunk
-  → GENERATE        LLM answers only from the compressed chunks, cites [file:Lstart-Lend]
+  → GENERATE        LLM answers only from the reranked chunks, cites [file:Lstart-Lend]
   → ATTRIBUTE       claim-level citation check, computed after generation
   → return          streamed text + citations[] + table/chart + faithfulness trace
 ```
@@ -253,8 +252,7 @@ src/
 ├── retrieve/
 │   ├── router.py                   question → shortlisted file paths
 │   ├── hybrid_search.py             dense + BM25 fusion, file-scoped
-│   ├── cross_reranker.py            CrossEncoder top-k → MMR-diversified final selection
-│   └── compressor.py                line-level trim, all chunks in one call
+│   └── cross_reranker.py            CrossEncoder top-k → MMR-diversified final selection
 │
 └── generate/
     ├── decomposer.py                turn-1 classification: meta/broad/live/report/chart, split
@@ -285,12 +283,11 @@ src/
   reranking (joint question+chunk attention) is too slow to run on a whole
   space, but cheap on a dozen candidates — so it only runs after routing +
   hybrid search have already done the culling.
-- **Compression preserves citation accuracy.** The compressor asks the LLM
-  for *line numbers*, not rewritten text, and narrows to the min..max window
-  of relevant lines. That means `start_line`/`end_line` stay real line
-  numbers all the way to the final citation — never resummarized text.
+- **No compression step.** An LLM pass that trimmed chunks to relevant lines
+  used to run here; on 6 reranked chunks it saved ~1k prompt tokens but took
+  2-24s (the model listed every line number), so chunks now go to the prompt whole.
 - **Line-accurate citations, always.** Every transform (chunking → context
-  header → compression) carries `start_line`/`end_line` through unchanged,
+  header → prompt) carries `start_line`/`end_line` through unchanged,
   so a citation like `[src/retrieve/router.py:L14-L17]` points at exactly
   those lines in the source file.
 - **Live/historical answers are built from real data, not narrated blind.**
@@ -313,7 +310,7 @@ src/
   a `.env` value — no code changes to swap one.
 - **Two-tier generation.** Ingest writes one summary per file *and* per chunk,
   all of them one-sentence rewrites rather than reasoning — so `LLM_BULK_MODEL` can
-  be the cheapest flash model while `LLM_MODEL` handles compression, answering,
+  be the cheapest flash model while `LLM_MODEL` handles answering,
   and question classification.
 - **Retrieval can say "no".** Every stage before reranking returns top-k
   unconditionally, so an off-topic question would otherwise retrieve several chunks
@@ -365,7 +362,7 @@ change:
 | OpenRouter | `https://openrouter.ai/api/v1` |
 | Ollama (local) | `http://localhost:11434/v1` — leave `LLM_API_KEY` blank |
 
-`LLM_MODEL` answers questions, compresses chunks, and classifies/decomposes
+`LLM_MODEL` answers questions and classifies/decomposes
 questions; `LLM_BULK_MODEL` writes the per-file and per-chunk summaries at
 ingest plus claim-attribution checks. The second runs hundreds of times, so
 point it at the cheapest model that can write a sentence — they need not be
@@ -442,7 +439,7 @@ A React frontend (`frontend/`) with two audiences:
   and questions), plus a Traces page showing every LLM call behind an answer.
 - **The pipeline visualizer** — reached from a question's trace — walks
   through retrieval stage by stage (embed → route → hybrid search → rerank
-  → compress → final prompt → claim-level citations, or the live-data/report
+  → final prompt → claim-level citations, or the live-data/report
   tool call in place of retrieval) with a rotatable 3D PCA projection of the
   embedding space at each step. It's read from the same trace already
   computed for the real answer, not a separate no-generation dry run.
@@ -470,9 +467,6 @@ frontend together (frontend on port 5183).
   constraint. Hybrid (dense + BM25) + cross-encoder reranking gets most of
   the benefit with a much smaller footprint; ColBERT is the natural next
   retrieval stage to bolt on if hybrid + rerank isn't precise enough.
-- **Compression narrows to a contiguous line window**, not a splice of
-  scattered relevant lines — simpler, and avoids handing the generator
-  Frankenstein'd code with gaps that could be misread as contiguous.
 - **`--depth 1` clone, size-filtered walk.** No git history, no generated
   files, vendored deps, or lockfiles enter the index — keeps ingestion time
   and noise down on large repos.

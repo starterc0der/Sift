@@ -128,7 +128,8 @@ function ScoreGauge({ score }) {
           <line
             key={i} x1={CX + R0 * Math.cos(a)} y1={CY - R0 * Math.sin(a)} x2={CX + r1 * Math.cos(a)} y2={CY - r1 * Math.sin(a)}
             stroke="#fff" strokeWidth="2.2" strokeLinecap="round" className="rag-gauge__tick"
-            style={{ opacity: i <= lit ? 0.35 + (0.65 * i) / N : 0.1, animationDelay: `${i * 14}ms` }}
+            // stroke-opacity, not opacity: the fade-in animates opacity and its end frame would override this
+            strokeOpacity={i <= lit ? 0.6 + (0.4 * i) / Math.max(lit, 1) : 0.1} style={{ animationDelay: `${i * 14}ms` }}
           />
         );
       })}

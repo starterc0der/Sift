@@ -10,7 +10,7 @@ PDF_TEST_SPACE = "a74611da7f6f410aa19a62f4979092ca"  # children's short stories 
 CODE_SPACE = "d51fc44bc12849f4a2925f62335807e3"  # this app's own repo — an OLDER snapshot,
 # ingested before this session's chat/spaces/decomposition/semantic-cache work, so
 # questions here must only be about what's actually in it (pipeline.py, router.py,
-# hybrid_search.py, cross_reranker.py, compressor.py, cancellation.py, etc.) — verify with:
+# hybrid_search.py, cross_reranker.py, cancellation.py, etc.) — verify with:
 #   docker compose exec -T backend python3 -c "from src.config import settings; \
 #     from src.index.chunk_index import ChunkIndex; from src.index.vector_store import VectorStore; \
 #     ci = ChunkIndex(VectorStore(settings.qdrant_url)); \
@@ -264,12 +264,6 @@ GOLDEN_SET: list[EvalCase] = [
         question="what does cancellation.py do?",
         expect_files_contain="cancellation.py",
         expect_answer_contains=["cancel"],
-    ),
-    EvalCase(
-        name="factual-compressor",
-        space_id=CODE_SPACE,
-        question="what does the Compressor class do?",
-        expect_files_contain="compressor.py",
     ),
     EvalCase(
         name="factual-llm-client",

@@ -145,3 +145,18 @@ def test_attribute_ignores_out_of_range_chunk_numbers() -> None:
     citations = attributor.attribute("A claim.", [_chunk("c1", "x")])
 
     assert citations[0].chunk_ids == []
+
+
+def test_verify_flags_an_answer_about_the_wrong_subject() -> None:
+    llm = FakeLLM(response="Gandhari was the mother of Duryodhana. -> 1 | Gandhari, mother of Duryodhana\nANSWERS QUESTION: NO")
+    citations, answers = ClaimAttributor(llm).verify(
+        "Gandhari was the mother of Duryodhana.", [_chunk("c1", "Gandhari, mother of Duryodhana")],
+        question="who was Arjuna's mother",
+    )
+    assert answers is False
+    assert len(citations) == 1 and citations[0].chunk_ids == ["c1"]
+
+
+def test_verify_without_question_gives_no_verdict() -> None:
+    llm = FakeLLM(response="X. -> 1 | X")
+    assert ClaimAttributor(llm).verify("X.", [_chunk("c1", "X")])[1] is None

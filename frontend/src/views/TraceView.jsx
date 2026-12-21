@@ -43,6 +43,44 @@ function TextBlock({ label, sub, text, open = false }) {
   );
 }
 
+// Plain names for the code that made each LLM call (trace.llm_calls[].step is
+// "module.Class.method"); the code name stays available as a tooltip.
+const CALL_NAMES = {
+  "QueryDecomposer.decompose": "Understand the question",
+  "StandaloneRewriter.rewrite": "Rewrite follow-up as a full question",
+  "QueryDecomposer.resolve_hop": "Plan the next search step",
+  "QueryDecomposer.rewrite_for_retry": "Rephrase for a second search",
+  "BroadIntentClassifier.is_broad": "Check if it needs the whole source",
+  "SufficiencyChecker.check": "Check the passages are enough",
+  "Compressor.compress_batch": "Trim passages to what matters",
+  "AnswerGenerator.answer": "Write the answer",
+  "AnswerGenerator.answer_stream": "Write the answer",
+  "ClaimAttributor.attribute": "Match claims to sources",
+  "ClaimAttributor.verify": "Match claims to sources",
+  "FaithfulnessChecker.check": "Fact-check the answer",
+  "ConversationMemory.extract": "Remember key facts from the chat",
+  "Pipeline.answer_meta": "Reply about the chat itself",
+  "Pipeline._try_live_data_answer": "Answer from live data",
+  "ReportWindowResolver.resolve": "Work out the report time range",
+};
+
+// Pipeline order of the timed stages, and which stage each LLM call runs inside.
+const STAGE_ORDER = ["decompose", "cache", "embed", "route", "hybrid", "rerank", "gate", "sufficiency_check", "retry", "compress", "generate"];
+const CALL_STAGE = {
+  QueryDecomposer: "decompose", StandaloneRewriter: "decompose", ReportWindowResolver: "decompose",
+  BroadIntentClassifier: "gate", SufficiencyChecker: "sufficiency_check", Compressor: "compress",
+  AnswerGenerator: "generate", ClaimAttributor: "generate",
+};
+const callStage = (step = "") => (step.endsWith(".rewrite_for_retry") ? "retry" : CALL_STAGE[step.split(".").slice(-2)[0]]);
+// unknown stages and calls with no stage (fact-check, memory) go last, in recorded order
+const rank = (stage) => (STAGE_ORDER.includes(stage) ? STAGE_ORDER.indexOf(stage) : STAGE_ORDER.length);
+
+function callName(step = "") {
+  const key = step.split(".").slice(-2).join(".");
+  // unknown step (a new call site): humanize the method name rather than show raw code
+  return CALL_NAMES[key] || key.split(".").pop().replace(/^_+/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+
 function LlmCall({ call, index }) {
   const u = call.usage;
   return (
@@ -50,7 +88,7 @@ function LlmCall({ call, index }) {
       <summary>
         <span className="rag-trace__call-name">
           <Icon name="chevronRight" size={15} className="rag-chev" />
-          <strong>{index + 1} · {call.step.split(".").slice(-2).join(".")}</strong>
+          <strong data-tip={call.step.split(".").slice(-2).join(".")}>{index + 1} · {callName(call.step)}</strong>
           <span className="rag-dim">{call.model}</span>
           {call.error && <RagTag tone="warn">failed</RagTag>}
         </span>
@@ -84,8 +122,13 @@ function TraceDetail({ turn, index }) {
   const calls = useMemo(() => trace?.llm_calls || [], [trace]);
   const timeRows = useMemo(() => {
     if (!trace) return [];
-    const stages = Object.entries(trace.timings || {}).map(([k, ms]) => ({ label: `stage · ${k}`, ms }));
-    return [...stages, ...calls.map((c, i) => ({ label: `LLM ${i + 1} · ${c.step.split(".").slice(-2).join(".")}`, ms: c.ms, llm: true }))];
+    // these stage timers just wrap LLM calls listed below; showing both counts the time twice
+    const wrapped = new Set(calls.map((c) => callStage(c.step)));
+    const stages = Object.entries(trace.timings || {})
+      .filter(([k]) => !wrapped.has(k))
+      .map(([k, ms]) => ({ label: `stage · ${k}`, ms, at: rank(k) }));
+    const llm = calls.map((c, i) => ({ label: `LLM ${i + 1} · ${callName(c.step)}`, ms: c.ms, llm: true, at: rank(callStage(c.step)) }));
+    return [...stages, ...llm].sort((a, b) => a.at - b.at); // stable sort keeps call order within a stage
   }, [trace, calls]);
   const maxMs = Math.max(1, ...timeRows.map((r) => r.ms || 0));
   const visible = useMemo(
@@ -150,7 +193,7 @@ function TraceDetail({ turn, index }) {
               <div className="rag-bars">
                 {timeRows.map((r, i) => (
                   <BarRow
-                    key={i} label={r.label} labelWidth={230} pct={((r.ms || 0) / maxMs) * 100} value={fmtMs(r.ms)}
+                    key={i} label={r.label} labelWidth={300} pct={((r.ms || 0) / maxMs) * 100} value={fmtMs(r.ms)}
                     kind={r.llm ? "solid" : "hatch"} strong={r.ms === maxMs} delay={i * 0.03}
                   />
                 ))}

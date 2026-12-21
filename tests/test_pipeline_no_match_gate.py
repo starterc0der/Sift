@@ -4,7 +4,6 @@ import time
 
 from src.config import Settings
 from src.pipeline import Pipeline, _CandidateState
-from src.retrieve.compressor import Compressor
 
 
 class _FakeChunkIndex:
@@ -13,19 +12,17 @@ class _FakeChunkIndex:
 
 
 class _FakeLLM:
-    """Neither test below has non-empty reranked_chunks, so Compressor.compress_batch's
-    own early-return means .complete() is never actually called — only last_usage's
+    """.complete() is never called by the branches under test — only last_usage's
     reset-before-call needs a real attribute to write to."""
 
     last_usage: dict | None = None
 
 
 def _pipeline_stub(route_min_top_score: float = 0.48) -> Pipeline:
-    """_finish_retrieval only touches settings/compressor/chunk_index for the branch
+    """_finish_retrieval only touches settings/chunk_index for the branch
     under test, so this skips Pipeline.__init__ entirely rather than loading real models."""
     pipeline = Pipeline.__new__(Pipeline)
     pipeline.settings = Settings(route_min_top_score=route_min_top_score)
-    pipeline.compressor = Compressor(None)
     pipeline.chunk_index = _FakeChunkIndex()
     pipeline.llm = _FakeLLM()
     pipeline.bulk_llm = _FakeLLM()
@@ -81,11 +78,6 @@ class _BookIndex:
         return self.chunks
 
 
-class _KeepAllCompressor:
-    def compress_batch(self, question: str, chunks: list) -> list:
-        return list(chunks)
-
-
 def test_broad_question_on_a_too_large_source_answers_from_matched_chunks() -> None:
     """Sending a whole book can't fit the budget, so a broad-sounding question must fall
     back to the chunks search already found instead of refusing with 'too large'."""
@@ -100,7 +92,6 @@ def test_broad_question_on_a_too_large_source_answers_from_matched_chunks() -> N
     pipeline = _pipeline_stub()
     pipeline.settings = Settings(wide_answer_max_tokens=1000)
     pipeline.chunk_index = _BookIndex([chunk(i, "x" * 4000) for i in range(50)])
-    pipeline.compressor = _KeepAllCompressor()
     matched = chunk(7, "Bhishma would not fight Shikhandi, who was born a woman.")
     candidate = _CandidateState(
         query_vector=[0.0], routed=[("book.pdf · p.7", "src1", 0.7)],

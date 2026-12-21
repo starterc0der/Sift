@@ -60,6 +60,18 @@ CLAIM_ATTRIBUTION_SYSTEM_PROMPT = (
     "No other text, no preamble, no numbering of your own beyond what's shown."
 )
 
+ANSWERS_MARKER = "ANSWERS QUESTION:"
+# Appended when the question is known: supported claims can still answer the wrong
+# question (e.g. "who was his mother" about Arjuna, answered with Duryodhana's mother).
+QUESTION_CHECK_PROMPT = (
+    "\nYou are also given the QUESTION the answer was meant to answer. After the claim "
+    f"lines, add one last line: \"{ANSWERS_MARKER} YES\" if the answer actually answers "
+    "that question, about the same person/thing it asks about; or "
+    f"\"{ANSWERS_MARKER} NO\" if it answers a different question or is about a different "
+    "subject — even when every claim is supported by the chunks. An answer that honestly "
+    "says the source doesn't contain what was asked counts as YES."
+)
+
 
 @dataclass
 class ClaimCitation:
@@ -92,21 +104,36 @@ class ClaimAttributor:
         self.llm = llm
 
     def attribute(self, answer_text: str, chunks: list[CodeChunk]) -> list[ClaimCitation]:
+        return self.verify(answer_text, chunks)[0]
+
+    def verify(
+        self, answer_text: str, chunks: list[CodeChunk], question: str = ""
+    ) -> tuple[list[ClaimCitation], bool | None]:
+        """Citations plus, when `question` is given, whether the answer addresses it
+        (None = not asked, or the model gave no verdict)."""
         if not answer_text.strip() or not chunks:
-            return []
+            return [], None
         numbered = "\n\n".join(
             f"[{i}] {chunk.file_path}:L{chunk.start_line}-L{chunk.end_line}\n{chunk.code}"
             for i, chunk in enumerate(chunks, start=1)
         )
-        prompt = f"Source chunks:\n{numbered}\n\nAnswer:\n{answer_text}"
+        prompt = f"Source chunks:\n{numbered}\n\n"
+        if question:
+            prompt += f"Question: {question}\n\n"
+        prompt += f"Answer:\n{answer_text}"
+        system = CLAIM_ATTRIBUTION_SYSTEM_PROMPT + (QUESTION_CHECK_PROMPT if question else "")
         try:
-            reply = self.llm.complete(prompt, system=CLAIM_ATTRIBUTION_SYSTEM_PROMPT).strip()
+            reply = self.llm.complete(prompt, system=system).strip()
         except RuntimeError:
-            return []
+            return [], None
 
         by_id = {chunk.id: chunk for chunk in chunks}
         citations = []
+        answers_question = None
         for line in reply.splitlines():
+            if question and line.strip().upper().startswith(ANSWERS_MARKER):
+                answers_question = "YES" in line.upper().split(":", 1)[1]
+                continue
             if "->" not in line:
                 continue
             claim, rest = line.rsplit("->", 1)
@@ -131,4 +158,4 @@ class ClaimAttributor:
             citations.append(
                 ClaimCitation(claim, chunk_ids, evidence, evidence_chunk_id, evidence_line)
             )
-        return citations
+        return citations, answers_question

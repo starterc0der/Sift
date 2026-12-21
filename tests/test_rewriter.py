@@ -131,3 +131,14 @@ def test_rewrite_single_mode_falls_back_to_raw_question_when_llm_omits_rewritten
     result = rewriter.rewrite("what about sick leave?", [("user", "hi"), ("assistant", "hi")])
 
     assert result.sub_questions == ["what about sick leave?"]
+
+
+def test_rewrite_tolerates_a_missing_flags_line() -> None:
+    from src.generate.rewriter import StandaloneRewriter
+
+    class _LLM:
+        def complete(self, prompt, system=None):
+            return "SINGLE\nwho was Arjuna's mother"
+
+    result = StandaloneRewriter(_LLM(), 3).rewrite("who was his mother", [("user", "tell me about arjun")])
+    assert result.sub_questions == ["who was Arjuna's mother"]

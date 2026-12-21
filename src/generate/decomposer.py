@@ -73,6 +73,17 @@ DECOMPOSE_SYSTEM_PROMPT = (
 )
 
 
+def split_meta(lines: list[str]) -> tuple[bool, list[str]]:
+    """(is_meta, lines). A real META reply stands alone; "META" followed by a mode line
+    is the model misusing it as a route flag (seen: "META\nSINGLE" for "who is arjun"),
+    so drop it and route normally instead of skipping retrieval."""
+    if lines[0].strip().upper() != META_MARKER:
+        return False, lines
+    if len(lines) > 1 and lines[1].strip().upper() in (SINGLE_SENTINEL, PARALLEL_MARKER, SEQUENTIAL_MARKER):
+        return False, lines[1:]
+    return True, lines
+
+
 def parse_route_header(lines: list[str]) -> tuple[bool, bool, bool, bool, str, list[str]]:
     """Parses the shared flags-line + mode-line header (see ROUTE_GRAMMAR) — returns
     (is_broad, wants_chart, wants_live_data, wants_report, mode, remaining lines after the
@@ -81,6 +92,8 @@ def parse_route_header(lines: list[str]) -> tuple[bool, bool, bool, bool, str, l
     mode."""
     if not lines:
         return False, False, False, False, SINGLE_SENTINEL, []
+    if lines[0].strip().upper() in (SINGLE_SENTINEL, PARALLEL_MARKER, SEQUENTIAL_MARKER):
+        lines = ["NONE", *lines]  # model skipped the flags line; don't misread the mode as flags
     flags = set(lines[0].strip().upper().split())
     is_broad, wants_chart = FLAG_BROAD in flags, FLAG_CHART in flags
     wants_live_data, wants_report = FLAG_LIVE in flags, FLAG_REPORT in flags
@@ -168,7 +181,8 @@ class QueryDecomposer:
         lines = [p for p in (line.strip("-•* \t") for line in reply.splitlines()) if p]
         if not lines:
             return DecomposeResult("single", [question])
-        if lines[0].strip().upper() == META_MARKER:
+        is_meta, lines = split_meta(lines)
+        if is_meta:
             return DecomposeResult("single", [question], is_meta=True)
 
         is_broad, wants_chart, wants_live_data, wants_report, mode, rest = parse_route_header(lines)
